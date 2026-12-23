@@ -8,7 +8,7 @@ import { alertName, button, panel, Status, Timestamp } from './shared'
 const field = 'mt-1 block min-h-9 w-full min-w-0 rounded-md border border-input bg-background px-2 py-1.5 text-[13px] text-foreground'
 const pageSize = 10
 
-async function simulate(form: FormData) {
+export function replayQuery(form: FormData) {
   const value = (key: string) => String(form.get(key) ?? '')
   const from = new Date(`${value('from')}Z`).toISOString()
   const to = new Date(`${value('to')}Z`).toISOString()
@@ -19,7 +19,11 @@ async function simulate(form: FormData) {
   if (labels.some(label => label.indexOf('=') < 1) || labels.length > 16 || new Set(keys).size !== labels.length) {
     throw new Error('Use one key=value per line, with up to 16 distinct keys.')
   }
-  const query = { from, to, source: value('source') || undefined, label: labels.length ? labels : undefined }
+  return { from, to, source: value('source') || undefined, label: labels.length ? labels : undefined }
+}
+
+async function simulate(form: FormData) {
+  const query = replayQuery(form)
   return unwrap(await api.GET('/api/v1/replay', { params: { query } }))
 }
 
@@ -147,6 +151,24 @@ function Recording({ data }: { data: Awaited<ReturnType<typeof simulate>> }) {
   )
 }
 
+export function ReplayFields({ initial }: { initial: { from: string; to: string; source?: string; label?: string[] } }) {
+  return <>
+    {(['from', 'to'] as const).map(bound => (
+      <label key={bound} className="min-w-0">
+        {bound === 'from' ? 'From' : 'To'} (UTC)
+        <input required type="datetime-local" step="1" name={bound} className={field}
+          defaultValue={initial[bound].slice(0, 19)} />
+      </label>
+    ))}
+    <label className="min-w-0">Source ID
+      <input name="source" maxLength={64} defaultValue={initial.source} placeholder="All sources" className={`${field} font-mono`} />
+    </label>
+    <label className="min-w-0">Exact labels · one per line
+      <textarea name="label" rows={1} defaultValue={initial.label?.join('\n')} placeholder="key=value" className={`${field} font-mono`} />
+    </label>
+  </>
+}
+
 export function Replay() {
   const [now] = useState(Date.now)
   const run = useMutation({ mutationFn: simulate, gcTime: 0, networkMode: 'always' })
@@ -161,26 +183,17 @@ export function Replay() {
         run.mutate(new FormData(event.currentTarget))
       }}>
         <fieldset disabled={run.isPending} className="grid min-w-0 grid-cols-1 items-end gap-2 text-xs font-medium text-muted-foreground sm:grid-cols-2 xl:grid-cols-[14rem_14rem_1fr_1.3fr_auto]">
-          {['from', 'to'].map(bound => (
-            <label key={bound} className="min-w-0">
-              {bound === 'from' ? 'From' : 'To'} (UTC)
-              <input required type="datetime-local" step="1" name={bound} className={field}
-                defaultValue={new Date(bound === 'from' ? now - 3600000 : now).toISOString().slice(0, 19)} />
-            </label>
-          ))}
-          <label className="min-w-0">Source ID
-            <input name="source" maxLength={64} placeholder="All sources" className={`${field} font-mono`} />
-          </label>
-          <label className="min-w-0">Exact labels · one per line
-            <textarea name="label" rows={1} placeholder="key=value" className={`${field} font-mono`} />
-          </label>
+          <ReplayFields initial={{ from: new Date(now - 3600000).toISOString(), to: new Date(now).toISOString() }} />
           <button type="submit" className="inline-flex min-h-9 items-center justify-center gap-2 rounded-md bg-primary px-3 text-sm text-primary-foreground hover:opacity-90 disabled:opacity-60 sm:col-span-full sm:justify-self-end xl:col-auto">
             {run.isPending ? <><LoaderCircle size={15} className="animate-spin" /> Running…</> : <><Play size={15} /> Run simulation</>}
           </button>
           {run.error && <span role="alert" className="col-span-full text-sm wrap-anywhere text-destructive">{run.error.message}</span>}
         </fieldset>
       </form>
-      {run.data && <Recording data={run.data} />}
+      {run.data && run.variables && <>
+        <Link className={button} to="/rules" state={{ replay: replayQuery(run.variables) }}>Compare rules on this window</Link>
+        <Recording data={run.data} />
+      </>}
     </div>
   )
 }

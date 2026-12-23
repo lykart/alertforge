@@ -13,19 +13,26 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lykart/alertforge/internal/alert"
+	"github.com/lykart/alertforge/internal/correlation"
 	"github.com/lykart/alertforge/internal/history"
 	"github.com/lykart/alertforge/internal/replay"
 	"github.com/lykart/alertforge/internal/storage"
 )
 
 const (
-	listRoute     = "GET /api/v1/alerts"
-	detailRoute   = "GET /api/v1/alerts/{id}"
-	timelineRoute = "GET /api/v1/alerts/{id}/timeline"
-	sourcesRoute  = "GET /api/v1/sources"
-	systemRoute   = "GET /api/v1/system"
-	replayRoute   = "GET /api/v1/replay"
-	overviewRoute = "GET /api/v1/overview"
+	listRoute          = "GET /api/v1/alerts"
+	detailRoute        = "GET /api/v1/alerts/{id}"
+	timelineRoute      = "GET /api/v1/alerts/{id}/timeline"
+	sourcesRoute       = "GET /api/v1/sources"
+	systemRoute        = "GET /api/v1/system"
+	replayRoute        = "GET /api/v1/replay"
+	overviewRoute      = "GET /api/v1/overview"
+	validateRulesRoute = "POST /api/v1/rules/validate"
+	importRulesRoute   = "POST /api/v1/rules/import"
+	compareRulesRoute  = "POST /api/v1/rules/compare"
+	correlationRoute   = "POST /api/v1/correlation"
+	incidentsRoute     = "GET /api/v1/incidents"
+	incidentRoute      = "GET /api/v1/incidents/{id}"
 )
 
 type readQuery struct {
@@ -36,6 +43,8 @@ type readQuery struct {
 	sequence int64
 	after    string
 	window   time.Duration
+	at       time.Time
+	state    string
 }
 
 func validID(s string) bool {
@@ -52,8 +61,18 @@ func parseQuery(r *http.Request) (readQuery, bool) {
 	if err != nil {
 		return q, false
 	}
-	if r.Pattern == detailRoute || r.Pattern == systemRoute {
+	if r.Pattern == detailRoute || r.Pattern == systemRoute || r.Pattern == validateRulesRoute || r.Pattern == importRulesRoute {
 		return q, len(params) == 0
+	}
+	if r.Pattern == correlationRoute {
+		if len(params) == 0 {
+			return q, true
+		}
+		if len(params) != 1 || len(params["at"]) != 1 || params.Get("at") == "" {
+			return q, false
+		}
+		q.at, err = correlation.ParseAt(params.Get("at"))
+		return q, err == nil
 	}
 	if r.Pattern == overviewRoute {
 		q.window = 24 * time.Hour
@@ -80,13 +99,31 @@ func parseQuery(r *http.Request) (readQuery, bool) {
 		if len(values) != 1 && key != "label" || values[0] == "" {
 			return q, false
 		}
-		if r.Pattern == replayRoute {
+		if r.Pattern == replayRoute || r.Pattern == compareRulesRoute {
 			if key != "from" && key != "to" && key != "source" && key != "label" {
 				return q, false
 			}
 			continue
 		}
 		switch key {
+		case "state":
+			if r.Pattern != incidentsRoute {
+				return q, false
+			}
+			switch values[0] {
+			case "pending", "active", "recovering", "resolved":
+				q.state = values[0]
+			default:
+				return q, false
+			}
+		case "after":
+			if r.Pattern != incidentsRoute && r.Pattern != incidentRoute {
+				return q, false
+			}
+			q.sequence, err = strconv.ParseInt(values[0], 10, 64)
+			if err != nil || q.sequence < 1 {
+				return q, false
+			}
 		case "limit":
 			n, err := strconv.ParseUint(values[0], 10, 8)
 			if err != nil || n < 1 || n > 20 {
@@ -94,6 +131,9 @@ func parseQuery(r *http.Request) (readQuery, bool) {
 			}
 			q.limit = int(n)
 		case "cursor":
+			if r.Pattern == incidentsRoute || r.Pattern == incidentRoute {
+				return q, false
+			}
 		case "from", "to", "status", "source", "label":
 			if r.Pattern != listRoute {
 				return q, false
@@ -102,7 +142,7 @@ func parseQuery(r *http.Request) (readQuery, bool) {
 			return q, false
 		}
 	}
-	if r.Pattern == replayRoute {
+	if r.Pattern == replayRoute || r.Pattern == compareRulesRoute {
 		q.filter, err = replay.Parse(params.Get("from"), params.Get("to"), params.Get("source"), params["label"])
 		return q, err == nil
 	}

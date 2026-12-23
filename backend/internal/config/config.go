@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v4"
 )
@@ -24,10 +25,20 @@ type Config struct {
 		Listen         string `yaml:"listen"`
 		InternalListen string `yaml:"internal_listen"`
 	} `yaml:"server"`
-	Auth      Auth      `yaml:"auth"`
-	Storage   Storage   `yaml:"storage"`
-	Sources   []Source  `yaml:"sources"`
-	Retention Retention `yaml:"retention"`
+	Auth      Auth       `yaml:"auth"`
+	Storage   Storage    `yaml:"storage"`
+	Sources   []Source   `yaml:"sources"`
+	Retention Retention  `yaml:"retention"`
+	Incidents *Incidents `yaml:"incidents"`
+}
+
+type Incidents struct {
+	PolicyFile      string        `yaml:"policy_file"`
+	Wait            time.Duration `yaml:"wait"`
+	StableFor       time.Duration `yaml:"stable_for"`
+	FlapWindow      time.Duration `yaml:"flap_window"`
+	FlapTransitions int           `yaml:"flap_transitions"`
+	MinMembers      *int          `yaml:"min_members"`
 }
 
 type Storage struct {
@@ -129,6 +140,25 @@ func parse(data []byte) (Config, error) {
 	if err := cfg.Auth.validate(); err != nil {
 		return Config{}, err
 	}
+	if i := cfg.Incidents; i != nil {
+		if i.PolicyFile == "" {
+			return Config{}, errors.New("incidents.policy_file is required")
+		}
+		if i.Wait < 0 || i.Wait > 24*time.Hour || i.StableFor < 0 || i.StableFor > 24*time.Hour {
+			return Config{}, errors.New("incidents.wait and stable_for must be between 0s and 24h")
+		}
+		if i.FlapWindow != 0 || i.FlapTransitions != 0 {
+			if i.FlapWindow < time.Second || i.FlapWindow > 24*time.Hour || i.FlapTransitions < 2 || i.FlapTransitions > 100 {
+				return Config{}, errors.New("incidents requires flap_window of 1s to 24h and flap_transitions of 2 to 100")
+			}
+		}
+		if i.MinMembers == nil {
+			i.MinMembers = new(1)
+		}
+		if *i.MinMembers < 1 || *i.MinMembers > 10000 {
+			return Config{}, errors.New("incidents.min_members must be between 1 and 10000")
+		}
+	}
 	return cfg, nil
 }
 
@@ -208,12 +238,13 @@ func checkNodes(node *yaml.Node, field string) error {
 		if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" {
 			return fmt.Errorf("%s must be a sequence", field)
 		}
-	case "storage", "storage.state", "storage.history", "sources[]", "retention",
+	case "incidents", "storage", "storage.state", "storage.history", "sources[]", "retention",
 		"auth", "auth.default", "auth.ingest", "auth.api", "auth.ui", "auth.metrics", "auth.probes":
 		if node.Kind != yaml.MappingNode || node.ShortTag() != "!!map" {
 			return fmt.Errorf("%s must be a mapping", field)
 		}
-	case "storage.state.driver", "storage.state.path", "storage.state.dsn_file",
+	case "incidents.policy_file", "incidents.wait", "incidents.stable_for", "incidents.flap_window",
+		"storage.state.driver", "storage.state.path", "storage.state.dsn_file",
 		"storage.history.driver", "storage.history.path", "storage.history.dsn_file",
 		"sources[].id", "sources[].token_file", "server.internal_listen", "type", "users_file", "source_id":
 		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" ||
@@ -224,7 +255,7 @@ func checkNodes(node *yaml.Node, field string) error {
 		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" {
 			return fmt.Errorf("%s must be a string", field)
 		}
-	case "storage.max_buffer_bytes", "retention.occurrence_days", "retention.journal_days",
+	case "incidents.min_members", "incidents.flap_transitions", "storage.max_buffer_bytes", "retention.occurrence_days", "retention.journal_days",
 		"retention.annotation_sample_percent":
 		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" {
 			return fmt.Errorf("%s must be an integer", field)

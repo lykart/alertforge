@@ -5,7 +5,21 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestIncidents(t *testing.T) {
+	const prefix = "apiVersion: alertforge.io/v1alpha1\nkind: Configuration\nserver: {listen: ':9093'}\nincidents: "
+	cfg, err := parse([]byte(prefix + "{policy_file: rules.yaml, wait: 2m, stable_for: 5s, flap_window: 1h, flap_transitions: 5}"))
+	if err != nil || cfg.Incidents.Wait != 2*time.Minute || *cfg.Incidents.MinMembers != 1 {
+		t.Fatalf("invalid settings: %v", err)
+	}
+	for _, bad := range []string{"{}", "null", "{policy_file: false}", "{policy_file: x, wait: -1s}", "{policy_file: x, stable_for: 1}", "{policy_file: x, flap_window: 1m}", "{policy_file: x, min_members: 0}", "{policy_file: x, mode: live}"} {
+		if _, err := parse([]byte(prefix + bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
 
 func TestParse(t *testing.T) {
 	const header = "apiVersion: alertforge.io/v1alpha1\nkind: Configuration\n"

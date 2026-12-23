@@ -4,8 +4,9 @@ AlertForge is a standalone alert management engine for Prometheus-compatible
 systems, written in Go. The goal is to turn related alerts into incidents and
 let operators test routing and correlation rules against recorded history.
 
-**Development preview — Passive Alert History.** AlertForge accepts Prometheus alert
-batches and exposes observed lifetimes through a [read API](docs/openapi.yaml).
+**Development preview — alert history and offline rules.** AlertForge accepts
+Prometheus alert batches, exposes observed lifetimes through a
+[read API](docs/openapi.yaml) and compares rule sets against recorded history.
 There is no notification sender yet. Keep your existing notification path.
 
 Start with the [installation and upgrade guide](docs/install.md) for a
@@ -82,7 +83,8 @@ task build
 ## Web interface
 
 The binary includes a read-only UI at `/ui/` for the operational overview,
-alert history, timelines, replay, sources and system status. For a local trial, add these policies to the
+alert history, timelines, replay, rules, correlation, shadow incidents,
+sources and system status. For a local trial, add these policies to the
 loopback configuration before starting the server:
 
 ```yaml
@@ -134,7 +136,7 @@ ingestion. Each group can override it with a complete policy:
 | Group | Routes |
 |---|---|
 | `ingest` | `POST /api/v2/alerts` |
-| `api` | `GET /api/v1/alerts`, detail, timeline, sources, system, overview and replay |
+| `api` | `GET /api/v1/alerts`, detail, timeline, incidents, sources, system, overview and replay; temporary `POST /api/v1/rules/*` and `POST /api/v1/correlation` simulations |
 | `ui` | `GET /ui/` and its assets |
 | `metrics` | `GET /metrics` |
 | `probes` | `GET /healthz`, `GET /readyz` |
@@ -313,6 +315,75 @@ by **observation time** in `[from, to)` and journal sequence for ties.
 Results are limited to 10,000 snapshots and 32 MiB of stored JSON combined.
 On HTTP 413, narrow the interval or filter by source and exact labels.
 See [replay semantics](docs/adr/0012-replay.md).
+
+### Offline rules
+
+Open [Rules](http://127.0.0.1:9093/ui/rules) to edit and validate YAML,
+preview Alertmanager receiver selection, and compare two versions on a
+recorded interval. Select **Compare rules on this window** in Replay to
+reuse its filters. The browser sends drafts to this server for evaluation;
+it never activates them. Download your YAML before leaving the workspace.
+
+Check a versioned YAML rule set and verify the exact ordered matches against
+synthetic cases. This command works without a database or server:
+
+```sh
+bin/alertforge check-rules --rules examples/rules/candidate.yaml \
+  --fixtures examples/rules/tests.yaml
+```
+
+Compare both versions on one read-only replay. Select a window with recorded
+observations in your existing store:
+
+```sh
+bin/alertforge compare --config alertforge.yaml \
+  --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z \
+  --baseline examples/rules/baseline.yaml --candidate examples/rules/candidate.yaml
+```
+
+`changedRows` counts changes to predicted matches. The candidate adds
+`triage` for firing `HighLatency` warnings. Matches do not prove delivery.
+See [rules and fixtures](docs/rules.md), [comparison evidence](docs/comparison.md)
+and [offline Alertmanager import](docs/import.md).
+
+### Shadow correlation
+
+Open [Correlation](http://127.0.0.1:9093/ui/correlation) and select **Run
+correlation**. The example groups recent firing occurrences by alert name
+within each source and counts distinct instances. Expand a group to inspect
+member timelines. **Freeze for replay** stops live refresh and retains the
+exact cutoff for another run.
+
+```sh
+bin/alertforge correlate --policy examples/rules/correlation.yaml --check
+bin/alertforge correlate --policy examples/rules/correlation.yaml \
+  --config alertforge.yaml --at 2026-01-02T00:00:00Z
+```
+
+Omit `--at` for a current snapshot. The [correlation policy](docs/correlation.md)
+operates on journal changes, so an alert renewed only by heartbeats can remain
+active after it leaves a group. Results are temporary and do not send messages.
+
+### Shadow incidents
+
+To track an incident when two alerts fire on the same instance, add this
+section to the server configuration and restart from the repository root:
+
+```yaml
+incidents:
+  policy_file: examples/rules/correlation-by-instance.yaml
+  min_members: 2
+  wait: 10s
+  stable_for: 1m
+  flap_window: 15m
+  flap_transitions: 4
+```
+
+Open [Incidents](http://127.0.0.1:9093/ui/incidents) and expand a row to
+inspect membership, severity, deadlines and decision evidence. The example
+groups by `environment`, `instance` and `cluster` within each source.
+Tracking is opt-in and sends no notifications. See [incident lifecycle](docs/incidents.md)
+and [schema upgrade instructions](docs/install.md#storage-upgrades-and-rollback).
 
 ### Local monitoring demo
 

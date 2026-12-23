@@ -29,29 +29,46 @@ func (r *Retention) defaults() error {
 	return nil
 }
 
-// Prune counts journal rows, including the final row of each retired period.
+// Prune counts incident decisions and journal rows, including terminal snapshots.
 func (s *Store) Prune(ctx context.Context, now time.Time, limit int) (int, error) {
 	journal := now.UTC().AddDate(0, 0, -s.retention.JournalDays)
 	period := now.UTC().AddDate(0, 0, -s.retention.OccurrenceDays)
 	if limit < 1 || limit > maxBatch || now.IsZero() || !validTime(now) || !validTime(journal) || !validTime(period) {
 		return 0, errors.New("invalid retention limit or time")
 	}
+	var count int
+	pruneDecisions := func(q *db.Queries) error {
+		n, err := q.PruneDecisions(ctx, db.PruneDecisionsParams{UpdatedNs: period.UnixNano(), Limit: int32(limit)})
+		count = int(n)
+		return err
+	}
 	if s.history != s.state {
+		if err := transaction(ctx, s.state, pruneDecisions); err != nil {
+			return 0, err
+		}
+		if count == limit {
+			return count, nil
+		}
 		buffer, err := db.New(s.state).Buffer(ctx)
 		if err != nil || buffer.PendingBytes > 0 {
-			return 0, err
+			return count, err
 		}
 		if err := checkSchema(ctx, s.history); err != nil {
-			return 0, err
+			return count, err
 		}
 	}
-	var count int
+	committed := count
 	err := transaction(ctx, s.history, func(q *db.Queries) error {
-		n, err := q.PruneChanges(ctx, db.PruneChangesParams{ObservedNs: journal.UnixNano(), Limit: int32(limit)})
+		if s.history == s.state {
+			if err := pruneDecisions(q); err != nil || count == limit {
+				return err
+			}
+		}
+		n, err := q.PruneChanges(ctx, db.PruneChangesParams{ObservedNs: journal.UnixNano(), Limit: int32(limit - count)})
 		if err != nil {
 			return err
 		}
-		count = int(n)
+		count += int(n)
 		if count == limit {
 			return nil
 		}
@@ -72,7 +89,7 @@ func (s *Store) Prune(ctx context.Context, now time.Time, limit int) (int, error
 		return nil
 	})
 	if err != nil {
-		return 0, err
+		return committed, err
 	}
 	return count, nil
 }

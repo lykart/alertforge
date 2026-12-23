@@ -17,6 +17,154 @@ security:
   - bearerAuth: []
   - {}
 paths:
+  /api/v1/incidents:
+    get:
+      operationId: listIncidents
+      summary: Latest shadow decisions in descending decision order
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/AfterDecision'
+        - name: state
+          in: query
+          schema: {$ref: '#/components/schemas/IncidentState'}
+      responses:
+        '200': {$ref: '#/components/responses/IncidentPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: State unavailable or busy}
+  /api/v1/incidents/{id}:
+    get:
+      operationId: incidentDecisions
+      summary: Decision snapshots for a shadow incident, newest first
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/AfterDecision'
+      responses:
+        '200': {$ref: '#/components/responses/IncidentPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: Unknown incident}
+        '503': {description: State unavailable or busy}
+  /api/v1/correlation:
+    post:
+      operationId: correlate
+      summary: Evaluate temporary shadow groups at a live or historical instant
+      description: |
+        For each rule, consider the latest firing change per occurrence in
+        [at - window, at). Closed periods leave the group. Omit at to sample
+        server time. Nothing is installed or delivered.
+      parameters:
+        - name: at
+          in: query
+          schema: {type: string, format: date-time}
+      requestBody:
+        $ref: '#/components/requestBodies/Document'
+      responses:
+        '200':
+          description: Ordered shadow groups, members and coverage warnings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Correlation'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request, recording or membership limit exceeded}
+        '415': {description: Expected application/json}
+        '422': {$ref: '#/components/responses/RuleError'}
+        '503': {description: History unavailable, busy or deadline exceeded}
+  /api/v1/rules/validate:
+    post:
+      operationId: validateRules
+      summary: Compile a temporary RuleSet without installing it
+      requestBody:
+        $ref: '#/components/requestBodies/Document'
+      responses:
+        '200':
+          description: The document compiled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [valid]
+                properties:
+                  valid: {type: boolean}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request too large}
+        '415': {description: Expected application/json}
+        '422': {$ref: '#/components/responses/RuleError'}
+        '503': {description: Busy or deadline exceeded}
+  /api/v1/rules/import:
+    post:
+      operationId: previewAlertmanager
+      summary: Preview Alertmanager v0.35.1 receiver selection without file access or amtool
+      requestBody:
+        $ref: '#/components/requestBodies/Document'
+      responses:
+        '200':
+          description: Assessment only. A blocked translation has no YAML candidate.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [diagnostics, deployable]
+                properties:
+                  deployable: {type: boolean, enum: [false]}
+                  yaml: {type: string}
+                  diagnostics:
+                    type: array
+                    items:
+                      type: object
+                      required: [source, target, outcome, reason]
+                      properties:
+                        source: {type: string}
+                        target: {type: string}
+                        outcome: {type: string}
+                        reason: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request too large}
+        '415': {description: Expected application/json}
+        '503': {description: Busy or deadline exceeded}
+  /api/v1/rules/compare:
+    post:
+      operationId: compareRules
+      summary: Compare two temporary RuleSets against a single read-only replay
+      parameters:
+        - {name: from, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: source, in: query, schema: {type: string}}
+        - name: label
+          in: query
+          style: form
+          explode: true
+          schema: {type: array, maxItems: 16, items: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [baseline, candidate]
+              properties:
+                baseline: {type: string}
+                candidate: {type: string}
+      responses:
+        '200':
+          description: Simulated matches only. Includes initial snapshots.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RuleComparison'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request or recording too large}
+        '415': {description: Expected application/json}
+        '422': {$ref: '#/components/responses/RuleError'}
+        '503': {description: History unavailable, busy or deadline exceeded}
   /api/v1/overview:
     get:
       operationId: getOverview
@@ -244,6 +392,17 @@ paths:
               schema:
                 type: string
 components:
+  requestBodies:
+    Document:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [document]
+            additionalProperties: false
+            properties:
+              document: {type: string}
   securitySchemes:
     basicAuth:
       type: http
@@ -252,6 +411,11 @@ components:
       type: http
       scheme: bearer
   parameters:
+    AfterDecision:
+      name: after
+      in: query
+      description: Return decisions strictly older than this sequence.
+      schema: {type: integer, minimum: 1}
     AlertId:
       name: id
       in: path
@@ -279,6 +443,20 @@ components:
         type: string
         minLength: 1
   responses:
+    IncidentPage:
+      description: Decisions from State, including the last contributing members during recovery.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/IncidentPage'}
+    RuleError:
+      description: Invalid rules or evaluation failed
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
     BadRequest:
       description: Invalid ID or query parameters, including unsupported query parameters.
       content:
@@ -310,6 +488,125 @@ components:
           schema:
             type: string
   schemas:
+    IncidentState:
+      type: string
+      enum: [pending, active, recovering, resolved]
+    IncidentPage:
+      type: object
+      required: [data]
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/IncidentDecision'}}
+        next: {type: integer}
+    IncidentDecision:
+      type: object
+      required: [sequence, reason, incident]
+      properties:
+        sequence: {type: integer}
+        reason: {type: string}
+        incident: {$ref: '#/components/schemas/Incident'}
+    Incident:
+      type: object
+      required: [id, groupId, version, rule, labels, state, severity, flapping, createdAt, updatedAt, members]
+      properties:
+        id: {type: string, format: uuid}
+        groupId: {type: string}
+        version: {type: string}
+        rule: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+        state: {$ref: '#/components/schemas/IncidentState'}
+        severity: {type: string}
+        flapping: {type: boolean}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        deadline: {type: string, format: date-time}
+        transitions: {type: array, items: {type: string, format: date-time}}
+        members:
+          type: array
+          items:
+            type: object
+            required: [occurrenceId, sequence, sourceId, alertName, instance, severity, observedAt]
+            properties:
+              occurrenceId: {type: string, format: uuid}
+              sequence: {type: integer}
+              sourceId: {type: string}
+              alertName: {type: string}
+              instance: {type: string}
+              severity: {type: string}
+              observedAt: {type: string, format: date-time}
+    Correlation:
+      type: object
+      required: [asOf, version, warnings, skipped, groups]
+      properties:
+        asOf: {type: string, format: date-time}
+        version: {type: string}
+        warnings: {type: array, items: {type: string}}
+        skipped: {type: integer, minimum: 0}
+        groups:
+          type: array
+          items:
+            type: object
+            required: [id, rule, labels, isolated, window, count, aggregates, members]
+            properties:
+              id: {type: string}
+              rule: {type: string}
+              sourceId: {type: string, description: Absent only for cross-source rules.}
+              labels: {type: object, additionalProperties: {type: string}}
+              isolated: {type: boolean}
+              window: {type: string}
+              count: {type: integer, minimum: 1}
+              aggregates: {type: object, additionalProperties: {type: number}}
+              members:
+                type: array
+                items:
+                  type: object
+                  required: [occurrenceId, sequence, sourceId, observedAt]
+                  properties:
+                    occurrenceId: {type: string}
+                    sequence: {type: integer}
+                    sourceId: {type: string}
+                    alertName: {type: string}
+                    instance: {type: string}
+                    observedAt: {type: string, format: date-time}
+    RuleDecisions:
+      type: array
+      items:
+        type: object
+        required: [name]
+        properties:
+          name: {type: string}
+          receiver: {type: string}
+    RuleComparison:
+      type: object
+      required: [formatVersion, from, to, warnings, changedRows, rows]
+      properties:
+        formatVersion: {type: integer, enum: [1]}
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+        warnings: {type: array, items: {type: string}}
+        changedRows: {type: integer}
+        rows:
+          type: array
+          items:
+            type: object
+            required: [occurrenceId, sourceId, sequence, observedAt, status, kind, initial, simulation]
+            properties:
+              occurrenceId: {type: string}
+              sourceId: {type: string}
+              alertName: {type: string}
+              sequence: {type: integer}
+              observedAt: {type: string, format: date-time}
+              status: {$ref: '#/components/schemas/AlertStatus'}
+              kind: {type: string}
+              initial: {type: boolean}
+              simulation:
+                type: object
+                required: [baseline, candidate, added, removed, changed]
+                properties:
+                  baseline: {$ref: '#/components/schemas/RuleDecisions'}
+                  candidate: {$ref: '#/components/schemas/RuleDecisions'}
+                  added: {$ref: '#/components/schemas/RuleDecisions'}
+                  removed: {$ref: '#/components/schemas/RuleDecisions'}
+                  changed: {type: boolean}
     NamedCount:
       type: object
       required: [name, count]

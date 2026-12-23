@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lykart/alertforge/internal/alert"
+	"github.com/lykart/alertforge/internal/comparison"
 	"github.com/lykart/alertforge/internal/replay"
 	"github.com/lykart/alertforge/internal/storage"
 )
@@ -79,6 +80,38 @@ storage: {state: {path: %q}}
 	var result replay.Result
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil || len(result.Changes) != 1 || result.ActiveAtEnd != 1 {
 		t.Fatalf("expected one matching alert, got %q", out.String())
+	}
+	old := filepath.Join(dir, "current.yaml")
+	next := filepath.Join(dir, "proposed.yaml")
+	for file, team := range map[string]string{old: "dev", next: "ops"} {
+		doc := fmt.Sprintf(`apiVersion: alertforge.io/v1alpha1
+kind: RuleSet
+rules:
+  - name: notify
+    receiver: triage
+    match: 'labels["team"] == %q'
+`, team)
+		if err := os.WriteFile(file, []byte(doc), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := append([]string{"compare", "--config", configFile, "--baseline", old, "--candidate", next}, valid...)
+	out.Reset()
+	if err := runCLI(cmd, &out); err != nil {
+		t.Fatal(err)
+	}
+	var report comparison.Report
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || report.ChangedRows != 1 || len(report.Rows) != 1 {
+		t.Fatalf("compare: %s (%v)", out.String(), err)
+	}
+	row := report.Rows[0]
+	if row.OccurrenceID != result.Changes[0].Alert.ID || len(row.Observed) != 0 ||
+		len(row.Simulation.Added) != 1 || row.Simulation.Added[0].Receiver != "triage" {
+		t.Fatalf("wrong comparison: %+v", row)
+	}
+	out.Reset()
+	if err := runCLI(append(cmd, "--evidence", old), &out); err == nil || out.Len() != 0 {
+		t.Fatal("invalid evidence must not produce a comparison")
 	}
 }
 

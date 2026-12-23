@@ -57,6 +57,34 @@ func (q *Queries) AppendChange(ctx context.Context, arg AppendChangeParams) erro
 	return err
 }
 
+const appendDecision = `-- name: AppendDecision :exec
+INSERT INTO incident_decisions (seq, incident_id, state, updated_ns, is_latest, reason, snapshot, size_bytes)
+VALUES ($1, $2, $3, $4, TRUE, $5, $6, $7)
+`
+
+type AppendDecisionParams struct {
+	Seq        int64
+	IncidentID string
+	State      string
+	UpdatedNs  int64
+	Reason     string
+	Snapshot   string
+	SizeBytes  int64
+}
+
+func (q *Queries) AppendDecision(ctx context.Context, arg AppendDecisionParams) error {
+	_, err := q.db.ExecContext(ctx, appendDecision,
+		arg.Seq,
+		arg.IncidentID,
+		arg.State,
+		arg.UpdatedNs,
+		arg.Reason,
+		arg.Snapshot,
+		arg.SizeBytes,
+	)
+	return err
+}
+
 const buffer = `-- name: Buffer :one
 SELECT pending_bytes, dropped, first_gap_ns, last_gap_ns FROM storage_meta WHERE singleton = 1
 `
@@ -148,6 +176,17 @@ func (q *Queries) Historical(ctx context.Context, arg HistoricalParams) (Histori
 	return i, err
 }
 
+const nextDecision = `-- name: NextDecision :one
+UPDATE storage_meta SET last_decision = last_decision + 1 WHERE singleton = 1 RETURNING last_decision
+`
+
+func (q *Queries) NextDecision(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, nextDecision)
+	var last_decision int64
+	err := row.Scan(&last_decision)
+	return last_decision, err
+}
+
 const nextSequence = `-- name: NextSequence :one
 UPDATE storage_meta SET last_sequence = last_sequence + 1 WHERE singleton = 1 RETURNING last_sequence
 `
@@ -157,6 +196,18 @@ func (q *Queries) NextSequence(ctx context.Context) (int64, error) {
 	var last_sequence int64
 	err := row.Scan(&last_sequence)
 	return last_sequence, err
+}
+
+const openIncidentBytes = `-- name: OpenIncidentBytes :one
+SELECT CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) FROM incident_decisions
+WHERE is_latest AND state <> 'resolved'
+`
+
+func (q *Queries) OpenIncidentBytes(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, openIncidentBytes)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const pending = `-- name: Pending :many
@@ -204,6 +255,28 @@ type PruneChangesParams struct {
 
 func (q *Queries) PruneChanges(ctx context.Context, arg PruneChangesParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, pruneChanges, arg.ObservedNs, arg.Limit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const pruneDecisions = `-- name: PruneDecisions :execrows
+DELETE FROM incident_decisions WHERE seq IN (
+    SELECT d.seq FROM incident_decisions h
+    JOIN incident_decisions d ON d.incident_id = h.incident_id
+    WHERE h.is_latest AND h.state = 'resolved' AND h.updated_ns < $1
+    ORDER BY h.updated_ns, h.seq, d.seq LIMIT $2
+)
+`
+
+type PruneDecisionsParams struct {
+	UpdatedNs int64
+	Limit     int32
+}
+
+func (q *Queries) PruneDecisions(ctx context.Context, arg PruneDecisionsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneDecisions, arg.UpdatedNs, arg.Limit)
 	if err != nil {
 		return 0, err
 	}
@@ -350,6 +423,15 @@ func (q *Queries) State(ctx context.Context, fingerprint string) (string, error)
 	var snapshot string
 	err := row.Scan(&snapshot)
 	return snapshot, err
+}
+
+const supersedeDecision = `-- name: SupersedeDecision :exec
+UPDATE incident_decisions SET is_latest = FALSE WHERE incident_id = $1 AND is_latest
+`
+
+func (q *Queries) SupersedeDecision(ctx context.Context, incidentID string) error {
+	_, err := q.db.ExecContext(ctx, supersedeDecision, incidentID)
+	return err
 }
 
 const timeline = `-- name: Timeline :many

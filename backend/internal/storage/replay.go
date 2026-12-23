@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
@@ -33,9 +34,34 @@ JOIN alert_identities i ON i.fingerprint = o.fingerprint
 WHERE ($3 = '' OR i.source_id = $3)
 ORDER BY c.observed_ns, c.seq`
 
+const windowQuery = `SELECT c.seq, c.kind, c.observed_ns, c.schema_version, c.occurrence_id, i.source_id, i.labels, c.snapshot
+FROM alert_changes c
+JOIN alert_occurrences o ON o.id = c.occurrence_id
+JOIN alert_identities i ON i.fingerprint = o.fingerprint
+WHERE c.observed_ns >= $1 AND c.observed_ns < $2
+ORDER BY c.observed_ns, c.seq`
+
+func validRecordingInterval(from, to time.Time) bool {
+	return !from.IsZero() && !to.IsZero() && validTime(from) && validTime(to) && from.UnixNano() < to.UnixNano()
+}
+
+// Window returns all changes observed in [from, to), ordered by observation time and sequence.
+func (s *Store) Window(ctx context.Context, from, to time.Time) ([]Entry, error) {
+	if !validRecordingInterval(from, to) {
+		return nil, errors.New("invalid recording interval")
+	}
+	rows, err := s.history.QueryContext(ctx, windowQuery, from.UnixNano(), to.UnixNano())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	_, changes, err := scanRecording(rows, from.UnixNano(), nil)
+	return changes, err
+}
+
 // Recording returns firing snapshots just before From and changes observed in [From, To).
 func (s *Store) Recording(ctx context.Context, f Filter) (initial, changes []Entry, err error) {
-	if f.From.IsZero() || f.To.IsZero() || !validTime(f.From) || !validTime(f.To) || f.From.UnixNano() >= f.To.UnixNano() {
+	if !validRecordingInterval(f.From, f.To) {
 		return nil, nil, errors.New("invalid recording interval")
 	}
 	from := f.From.UnixNano()
@@ -44,7 +70,10 @@ func (s *Store) Recording(ctx context.Context, f Filter) (initial, changes []Ent
 		return nil, nil, err
 	}
 	defer func() { _ = rows.Close() }()
+	return scanRecording(rows, from, f.Labels)
+}
 
+func scanRecording(rows *sql.Rows, from int64, match map[string]string) (initial, changes []Entry, err error) {
 	remaining := maxRecordingBytes
 next:
 	for rows.Next() {
@@ -58,7 +87,7 @@ next:
 		if err := json.Unmarshal(labels, &r.Labels); err != nil {
 			return nil, nil, err
 		}
-		for k, want := range f.Labels {
+		for k, want := range match {
 			if got, ok := r.Labels[k]; !ok || got != want {
 				continue next
 			}

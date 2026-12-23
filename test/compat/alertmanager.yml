@@ -1,0 +1,20 @@
+route:
+  receiver: fallback
+  routes:
+    - receiver: audit
+      matchers: ['severity="critical"']
+      continue: true
+    - receiver: platform
+      matchers: ['team=~"ops|infra"']
+      routes:
+        - receiver: oncall
+          matchers: ['severity="critical"']
+        - matchers: ['service="api"']
+    - receiver: archive
+      matchers: ['team=""']
+receivers:
+  - name: fallback
+  - name: audit
+  - name: platform
+  - name: oncall
+  - name: archive

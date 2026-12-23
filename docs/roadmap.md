@@ -140,6 +140,15 @@ the diagnostics and evidence described in the compatibility matrix.
 Comparisons report predicted changes and missing evidence separately from
 real deliveries. Missed incidents require labeled ground truth.
 
+### Stage 9.1 — Rules workspace
+
+Validate YAML/CEL drafts, preview upstream route selection, and compare
+simulated matches on recorded history from the console.
+
+**Acceptance:** Replay carries its filters into Rules. Changes, additions,
+removals and reordering are visible. Drafts cannot change the active policy,
+read server files or trigger notifications.
+
 ## Shadow incidents
 
 ### Stage 10 — Correlation

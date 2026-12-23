@@ -19,8 +19,13 @@ import (
 )
 
 func TestRetention(t *testing.T) {
+	testStorageBackends(t, checkRetention)
+}
+
+func testStorageBackends(t *testing.T, check func(*testing.T, Config)) {
+	t.Helper()
 	t.Run("SQLite", func(t *testing.T) {
-		checkRetention(t, Config{SQLitePath: filepath.Join(t.TempDir(), "history.db")})
+		check(t, Config{SQLitePath: filepath.Join(t.TempDir(), "history.db")})
 	})
 	t.Run("PostgreSQL", func(t *testing.T) {
 		dsn := os.Getenv("ALERTFORGE_TEST_POSTGRES_DSN")
@@ -33,7 +38,7 @@ func TestRetention(t *testing.T) {
 		}
 		pool := stdlib.OpenDB(*c)
 		defer func() { _ = pool.Close() }()
-		schema := "retention_" + strings.ToLower(rand.Text())
+		schema := "storage_" + strings.ToLower(rand.Text())
 		if _, err := pool.ExecContext(t.Context(), "CREATE SCHEMA "+schema); err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +59,7 @@ func TestRetention(t *testing.T) {
 		} else {
 			dsn += " search_path=" + schema
 		}
-		t.Run("isolated", func(t *testing.T) { checkRetention(t, Config{PostgresDSN: dsn}) })
+		t.Run("isolated", func(t *testing.T) { check(t, Config{PostgresDSN: dsn}) })
 	})
 }
 

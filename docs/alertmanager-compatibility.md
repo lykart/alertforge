@@ -128,9 +128,26 @@ failure behavior.
 | State convergence and persistence | Planned | Show that silence creation, edits and expiry and notification deduplication converge across replicas and survive restart. Exercise concurrent writes, rolling restart, state retention and recovery. Confirm Prometheus fan-out to every instance works with duplicate input; avoid assumptions that only one node sees an alert. |
 | Notification coordination and failure | Planned | Compare healthy-cluster deduplication, timers, bounded takeover and recovery with a failed sender. Test network partitions and database loss separately: upstream favors delivery with possible duplicates during a split. Record duplicate/missed sends and convergence after healing; a topology that cannot deliver during an equivalent partition cannot count that row as Verified. |
 
+## Offline validation evidence
+
+The [offline importer](import.md) implements a subset of the contract below.
+Live routing, matcher modes and notification delivery remain separate gates.
+Run `task build`, then `AM_BIN=/path/to/extracted-release task test:routes`
+with both v0.35.1 executables from the same verified release archive.
+The [test](../test/compat/routes.py) prints binary hashes. Record those,
+the release archive checksum and `git rev-parse HEAD` alongside the result.
+For darwin-arm64 the v0.35.1 archive SHA-256 is
+`c4d75dabccde271a4cb9d1df07386776070c0c60bc4e3e9888278067bba43455`.
+
+| Fixture | Expected and observed result on v0.35.1 | Scope |
+|---|---|---|
+| `routes-v1` | `fanout` → audit, oncall; `inherited` and `parent` → platform; `missing` → archive; `anchored` → fallback; `continue` → audit | Isolated loopback Alertmanager, no peers or integrations. Compare API receiver sets, ordered amtool results and CEL decisions at a fixed fixture time. No timing predicates. |
+| `assessment-v1` | `amtool check-config` accepted all 18 integrations; all 18 appeared in diagnostics, with inline bindings redacted and `deployable: false`. | Local validation only. No integrations contacted. |
+| `legacy-v1` | `included` → ops; `debug`, `excluded` and `prefix` → fallback. Removing the template blocked the candidate. | Compare amtool and CEL on legacy maps, `!=`, `!~` and anchored matching. Check a template glob inside the supplied root. |
+
 ## Configuration import contract
 
-Import is planned. It is an offline translation from a versioned upstream
+Import is partially implemented. It is an offline translation from a versioned upstream
 configuration to an AlertForge candidate configuration and a report. It
 does not apply the candidate, start receiver traffic or import live state.
 Silence import is a separate operator workflow; moving AlertForge database

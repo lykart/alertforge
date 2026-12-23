@@ -35,6 +35,9 @@ tasks:
     desc: Validate the local and container configurations
     cmds:
       - for config in alertforge.yaml configs/container.yaml configs/dev.yaml configs/postgres.yaml configs/hybrid.yaml configs/monitoring.yaml; do bin/alertforge validate --config "$config" || exit 1; done
+      - bin/alertforge check-rules --rules examples/rules/baseline.yaml
+      - bin/alertforge check-rules --rules examples/rules/candidate.yaml --fixtures examples/rules/tests.yaml
+      - bin/alertforge correlate --policy examples/rules/correlation.yaml --check
 
   generate:
     desc: Regenerate SQL bindings and the TypeScript API contract
@@ -180,6 +183,11 @@ tasks:
     deps: [chromium]
     cmds:
       - node test/ui/smoke.js
+
+  test:routes:
+    desc: Compare synthetic routes with v0.35.1 binaries in AM_BIN after task build
+    cmds:
+      - python3 test/compat/routes.py
 
   e2e:
     desc: Exercise real senders, restarts, storage pressure and history outages

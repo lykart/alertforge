@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lykart/alertforge/internal/auth"
+	"github.com/lykart/alertforge/internal/correlation"
 	"github.com/lykart/alertforge/internal/history"
 	"github.com/lykart/alertforge/internal/replay"
 	"github.com/lykart/alertforge/internal/storage"
@@ -18,6 +19,9 @@ import (
 
 type reader interface {
 	replay.Reader
+	correlation.Reader
+	Incidents(context.Context, string, int64, int) ([]storage.Decision, error)
+	IncidentDecisions(context.Context, string, int64, int) ([]storage.Decision, error)
 	Overview(context.Context, time.Time, time.Duration, bool) (storage.Overview, error)
 	List(context.Context, storage.Filter) ([]storage.Record, error)
 	Find(context.Context, string) (storage.Record, error)
@@ -69,6 +73,10 @@ func readHandler(store reader, policy *auth.Policy, version string) http.Handler
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
+		if r.Method == http.MethodPost {
+			previewRules(ctx, w, r, store, q)
+			return
+		}
 		if r.Pattern == replayRoute {
 			result, err := replay.Run(ctx, store, q.filter, time.Now())
 			if errors.Is(err, storage.ErrRecordingLimit) {
@@ -81,6 +89,10 @@ func readHandler(store reader, policy *auth.Policy, version string) http.Handler
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(result)
+			return
+		}
+		if r.Pattern == incidentsRoute || r.Pattern == incidentRoute {
+			writeIncidents(ctx, w, store, q)
 			return
 		}
 		stats, err := store.HistoryStatus(ctx)
@@ -126,13 +138,46 @@ func readHandler(store reader, policy *auth.Policy, version string) http.Handler
 		w.WriteHeader(code)
 		_ = json.NewEncoder(w).Encode(resp)
 	}))
-	for _, pattern := range []string{listRoute, detailRoute, timelineRoute, sourcesRoute, systemRoute, replayRoute, overviewRoute} {
+	for _, pattern := range []string{listRoute, detailRoute, timelineRoute, sourcesRoute, systemRoute, replayRoute, overviewRoute, incidentsRoute, incidentRoute} {
+		mux.Handle(pattern, read)
+	}
+	for _, pattern := range []string{validateRulesRoute, importRulesRoute, compareRulesRoute, correlationRoute} {
 		mux.Handle(pattern, read)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func writeIncidents(ctx context.Context, w http.ResponseWriter, s reader, q readQuery) {
+	var page struct {
+		Data []storage.Decision `json:"data"`
+		Next int64              `json:"next,omitempty"`
+	}
+	var err error
+	if q.id == "" {
+		page.Data, err = s.Incidents(ctx, q.state, q.sequence, q.limit+1)
+	} else {
+		page.Data, err = s.IncidentDecisions(ctx, q.id, q.sequence, q.limit+1)
+	}
+	if err != nil {
+		http.Error(w, "State unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if len(page.Data) == 0 && q.id != "" && q.sequence == 0 {
+		http.Error(w, "Not found", http.StatusNotFound)
+		return
+	}
+	if page.Data == nil {
+		page.Data = []storage.Decision{}
+	}
+	if len(page.Data) > q.limit {
+		page.Data = page.Data[:q.limit]
+		page.Next = page.Data[q.limit-1].Sequence
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(page)
 }
 
 type systemView struct {

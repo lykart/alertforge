@@ -4,6 +4,113 @@
  */
 
 export interface paths {
+    "/api/v1/incidents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Latest shadow decisions in descending decision order */
+        get: operations["listIncidents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/incidents/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Decision snapshots for a shadow incident, newest first */
+        get: operations["incidentDecisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/correlation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Evaluate temporary shadow groups at a live or historical instant
+         * @description For each rule, consider the latest firing change per occurrence in
+         *     [at - window, at). Closed periods leave the group. Omit at to sample
+         *     server time. Nothing is installed or delivered.
+         */
+        post: operations["correlate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/rules/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Compile a temporary RuleSet without installing it */
+        post: operations["validateRules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/rules/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Alertmanager v0.35.1 receiver selection without file access or amtool */
+        post: operations["previewAlertmanager"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/rules/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Compare two temporary RuleSets against a single read-only replay */
+        post: operations["compareRules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/overview": {
         parameters: {
             query?: never;
@@ -155,6 +262,111 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @enum {string} */
+        IncidentState: "pending" | "active" | "recovering" | "resolved";
+        IncidentPage: {
+            data: components["schemas"]["IncidentDecision"][];
+            next?: number;
+        };
+        IncidentDecision: {
+            sequence: number;
+            reason: string;
+            incident: components["schemas"]["Incident"];
+        };
+        Incident: {
+            /** Format: uuid */
+            id: string;
+            groupId: string;
+            version: string;
+            rule: string;
+            labels: {
+                [key: string]: string;
+            };
+            state: components["schemas"]["IncidentState"];
+            severity: string;
+            flapping: boolean;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: date-time */
+            deadline?: string;
+            transitions?: string[];
+            members: {
+                /** Format: uuid */
+                occurrenceId: string;
+                sequence: number;
+                sourceId: string;
+                alertName: string;
+                instance: string;
+                severity: string;
+                /** Format: date-time */
+                observedAt: string;
+            }[];
+        };
+        Correlation: {
+            /** Format: date-time */
+            asOf: string;
+            version: string;
+            warnings: string[];
+            skipped: number;
+            groups: {
+                id: string;
+                rule: string;
+                /** @description Absent only for cross-source rules. */
+                sourceId?: string;
+                labels: {
+                    [key: string]: string;
+                };
+                isolated: boolean;
+                window: string;
+                count: number;
+                aggregates: {
+                    [key: string]: number;
+                };
+                members: {
+                    occurrenceId: string;
+                    sequence: number;
+                    sourceId: string;
+                    alertName?: string;
+                    instance?: string;
+                    /** Format: date-time */
+                    observedAt: string;
+                }[];
+            }[];
+        };
+        RuleDecisions: {
+            name: string;
+            receiver?: string;
+        }[];
+        RuleComparison: {
+            /** @enum {integer} */
+            formatVersion: 1;
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+            warnings: string[];
+            changedRows: number;
+            rows: {
+                occurrenceId: string;
+                sourceId: string;
+                alertName?: string;
+                sequence: number;
+                /** Format: date-time */
+                observedAt: string;
+                status: components["schemas"]["AlertStatus"];
+                kind: string;
+                initial: boolean;
+                simulation: {
+                    baseline: components["schemas"]["RuleDecisions"];
+                    candidate: components["schemas"]["RuleDecisions"];
+                    added: components["schemas"]["RuleDecisions"];
+                    removed: components["schemas"]["RuleDecisions"];
+                    changed: boolean;
+                };
+            }[];
+        };
         NamedCount: {
             name: string;
             count: number;
@@ -315,6 +527,26 @@ export interface components {
         };
     };
     responses: {
+        /** @description Decisions from State, including the last contributing members during recovery. */
+        IncidentPage: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["IncidentPage"];
+            };
+        };
+        /** @description Invalid rules or evaluation failed */
+        RuleError: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": {
+                    error: string;
+                };
+            };
+        };
         /** @description Invalid ID or query parameters, including unsupported query parameters. */
         BadRequest: {
             headers: {
@@ -358,6 +590,8 @@ export interface components {
         };
     };
     parameters: {
+        /** @description Return decisions strictly older than this sequence. */
+        AfterDecision: number;
         /** @description Alert occurrence ID in canonical lowercase UUID form. */
         AlertId: string;
         /** @description Maximum number of items to return. */
@@ -368,12 +602,283 @@ export interface components {
          */
         Cursor: string;
     };
-    requestBodies: never;
+    requestBodies: {
+        Document: {
+            content: {
+                "application/json": {
+                    document: string;
+                };
+            };
+        };
+    };
     headers: never;
     pathItems: never;
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listIncidents: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Return decisions strictly older than this sequence. */
+                after?: components["parameters"]["AfterDecision"];
+                state?: components["schemas"]["IncidentState"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["IncidentPage"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description State unavailable or busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    incidentDecisions: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Return decisions strictly older than this sequence. */
+                after?: components["parameters"]["AfterDecision"];
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["IncidentPage"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown incident */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description State unavailable or busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    correlate: {
+        parameters: {
+            query?: {
+                at?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Document"];
+        responses: {
+            /** @description Ordered shadow groups, members and coverage warnings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Correlation"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Request */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Expected application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["RuleError"];
+            /** @description History unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    validateRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Document"];
+        responses: {
+            /** @description The document compiled. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        valid: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Request too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Expected application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["RuleError"];
+            /** @description Busy or deadline exceeded */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    previewAlertmanager: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Document"];
+        responses: {
+            /** @description Assessment only. A blocked translation has no YAML candidate. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        deployable: false;
+                        yaml?: string;
+                        diagnostics: {
+                            source: string;
+                            target: string;
+                            outcome: string;
+                            reason: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Request too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Expected application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Busy or deadline exceeded */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    compareRules: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                source?: string;
+                label?: string[];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    baseline: string;
+                    candidate: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Simulated matches only. Includes initial snapshots. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleComparison"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Request or recording too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Expected application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["RuleError"];
+            /** @description History unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     getOverview: {
         parameters: {
             query?: {

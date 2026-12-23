@@ -80,3 +80,25 @@ DELETE FROM alert_occurrences WHERE id = $1 RETURNING fingerprint;
 -- name: PruneIdentity :exec
 DELETE FROM alert_identities WHERE alert_identities.fingerprint = $1
 AND NOT EXISTS (SELECT 1 FROM alert_occurrences o WHERE o.fingerprint = alert_identities.fingerprint);
+
+-- name: NextDecision :one
+UPDATE storage_meta SET last_decision = last_decision + 1 WHERE singleton = 1 RETURNING last_decision;
+
+-- name: SupersedeDecision :exec
+UPDATE incident_decisions SET is_latest = FALSE WHERE incident_id = $1 AND is_latest;
+
+-- name: AppendDecision :exec
+INSERT INTO incident_decisions (seq, incident_id, state, updated_ns, is_latest, reason, snapshot, size_bytes)
+VALUES ($1, $2, $3, $4, TRUE, $5, $6, $7);
+
+-- name: OpenIncidentBytes :one
+SELECT CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) FROM incident_decisions
+WHERE is_latest AND state <> 'resolved';
+
+-- name: PruneDecisions :execrows
+DELETE FROM incident_decisions WHERE seq IN (
+    SELECT d.seq FROM incident_decisions h
+    JOIN incident_decisions d ON d.incident_id = h.incident_id
+    WHERE h.is_latest AND h.state = 'resolved' AND h.updated_ns < $1
+    ORDER BY h.updated_ns, h.seq, d.seq LIMIT $2
+);

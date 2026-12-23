@@ -96,6 +96,10 @@ UID and the data directory must be writable by it.
 
 ## Storage, upgrades and rollback
 
+Current source builds use schema 3 for incident decisions, including when
+incident tracking is disabled. Save any configured incident policy file
+alongside the server configuration.
+
 SQLite migrates on `serve`. For PostgreSQL 17+ see the [shared](../configs/postgres.yaml)
 and [hybrid](../configs/hybrid.yaml) examples. Supply a protected DSN file
 and a dedicated database. Hybrid installations must preserve both stores

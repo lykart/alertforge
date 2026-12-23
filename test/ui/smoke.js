@@ -20,6 +20,8 @@ kind: Configuration
 server: {listen: "${address}"}
 storage:
   state: {driver: sqlite, path: history.db}
+incidents:
+  policy_file: ${JSON.stringify(resolve("examples/rules/correlation.yaml"))}
 auth:
   ui: {type: none}
   api: {type: none}
@@ -75,7 +77,45 @@ auth:
   await page.getByText("Step 0 of 1").waitFor();
   await page.getByRole("button", { name: "Next step" }).click();
   await page.getByText("Step 1 of 1").waitFor();
+  await page.getByRole("link", { name: "Compare rules on this window" }).click();
+  await page.getByRole("heading", { name: "Rules" }).waitFor();
+  assert.equal(await page.getByLabel(/Exact labels/).inputValue(), "alertname=SyntheticBurst\nseverity=critical");
+  await page.getByRole("button", { name: "Validate Candidate" }).click();
+  await page.getByText("Valid", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Compare rules" }).click();
+  await page.getByText("0 of 1 rows changed").waitFor();
+  await page.getByRole("checkbox", { name: "Only changed" }).uncheck();
+  await page.getByText("SyntheticBurst", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Import Alertmanager" }).click();
+  await page.getByLabel("Open Alertmanager file").setInputFiles(resolve("test/compat/alertmanager.yml"));
+  await page.getByRole("button", { name: "Preview routes" }).click();
+  await page.getByRole("button", { name: "Replace Candidate" }).click();
+  await page.getByRole("button", { name: "Compare rules" }).click();
+  await page.getByText("1 of 1 rows changed").waitFor();
+  await page.getByText("Added (2)").waitFor();
+  await page.getByText("Removed (1)").waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "rules");
+  await page.getByRole("link", { name: "Correlation", exact: true }).click();
+  const correlate = page.getByRole("button", { name: "Run correlation" });
+  const liveResponse = page.waitForResponse(r => r.url().endsWith("/api/v1/correlation"));
+  await correlate.click();
+  const live = await (await liveResponse).json();
+  assert.equal(live.groups.length, 21);
+  await page.getByRole("button", { name: /by-alert/ }).first().click();
+  await page.getByText(/Group ID:/).waitFor();
+  await page.getByRole("button", { name: "Freeze for replay" }).click();
+  const frozenResponse = page.waitForResponse(r => r.url().includes("/api/v1/correlation?at="));
+  await correlate.click();
+  assert.deepEqual(await (await frozenResponse).json(), live);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "correlation");
+  await page.getByRole("link", { name: "Incidents", exact: true }).click();
+  await page.getByLabel("Auto-refresh", {exact:true}).selectOption("15");
+  await page.getByRole("button", { name: /by-alert/ }).first().click({timeout: 20000});
+  await page.getByLabel("Auto-refresh", {exact:true}).selectOption("0");
+  await page.getByText(/Evidence \(1\)/).first().waitFor();
+  await page.getByRole("link", {name: /timeline/}).first().waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "incidents");
   for (const [route, text] of [["overview", /21 in 24h/], ["sources", /synthetic-source/], ["system", /sqlite/i], ["alerts", /Test\d+/]]) {
     await page.goto(`${base}/ui/${route}`);
     await page.getByText(text).first().waitFor();
@@ -86,7 +126,7 @@ auth:
   await page.route("**/api/v1/alerts?*", route => route.fulfill({ status: 503, body: "Read unavailable" }));
   await page.reload();
   await page.getByText(/Service unavailable \(503\)/).waitFor();
-  console.log("Embedded UI: overview, search, alerts, deep link, timeline, replay, sources and system OK");
+  console.log("Embedded UI: overview, search, alerts, deep link, timeline, replay, rules, import, diff, correlation, incidents, sources and system OK");
 } finally {
   if (server?.exitCode === null && server.kill()) await once(server, "exit");
   await browser?.close();

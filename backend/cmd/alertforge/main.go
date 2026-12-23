@@ -10,20 +10,28 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/lykart/alertforge/internal/auth"
 	"github.com/lykart/alertforge/internal/config"
+	"github.com/lykart/alertforge/internal/correlation"
 	"github.com/lykart/alertforge/internal/httpapi"
+	"github.com/lykart/alertforge/internal/incident"
 	"github.com/lykart/alertforge/internal/replay"
+	"github.com/lykart/alertforge/internal/shadow"
 	"github.com/lykart/alertforge/internal/storage"
 )
 
 var version = "dev"
 
 const usage = `usage: alertforge {serve|validate|migrate} [--config alertforge.yaml] | version
-       alertforge replay [--config alertforge.yaml] --from RFC3339 --to RFC3339 [--source ID] [--label key=value ...]`
+       alertforge replay [--config alertforge.yaml] --from RFC3339 --to RFC3339 [--source ID] [--label key=value ...]
+       alertforge check-rules --rules FILE [--fixtures FILE]
+       alertforge correlate --policy FILE [--check | --config alertforge.yaml --at RFC3339]
+       alertforge compare --baseline FILE --candidate FILE [--evidence FILE] [--config alertforge.yaml] --from RFC3339 --to RFC3339 [--source ID] [--label key=value ...]
+       alertforge import-alertmanager --root DIR --file FILE --baseline v0.35.1 --amtool PATH [--format json|text]`
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
@@ -51,7 +59,9 @@ func runCLI(args []string, out io.Writer) error {
 		}
 		_, err := fmt.Fprintln(out, "alertforge", version)
 		return err
-	case "serve", "validate", "migrate", "replay":
+	case "check-rules", "import-alertmanager":
+		return offlineCommand(args, out)
+	case "serve", "validate", "migrate", "replay", "compare", "correlate":
 	default:
 		return errors.New(usage)
 	}
@@ -60,7 +70,20 @@ func runCLI(args []string, out io.Writer) error {
 	path := flags.String("config", "alertforge.yaml", "path to the YAML configuration")
 	var from, to, source string
 	var labels []string
-	if args[0] == "replay" {
+	var comparison comparisonFiles
+	var policyFile, instant string
+	var check bool
+	if args[0] == "correlate" {
+		flags.StringVar(&policyFile, "policy", "", "CorrelationPolicy file")
+		flags.StringVar(&instant, "at", "", "exclusive observation cutoff (RFC3339, default now)")
+		flags.BoolVar(&check, "check", false, "validate the policy without opening storage")
+	}
+	if args[0] == "compare" {
+		flags.StringVar(&comparison.baseline, "baseline", "", "reference RuleSet")
+		flags.StringVar(&comparison.candidate, "candidate", "", "proposed RuleSet")
+		flags.StringVar(&comparison.evidence, "evidence", "", "optional evidence JSON")
+	}
+	if args[0] == "replay" || args[0] == "compare" {
 		flags.StringVar(&from, "from", "", "start time (RFC3339)")
 		flags.StringVar(&to, "to", "", "end time (RFC3339)")
 		flags.StringVar(&source, "source", "", "source ID")
@@ -78,9 +101,52 @@ func runCLI(args []string, out io.Writer) error {
 	if flags.NArg() != 0 {
 		return errors.New(usage)
 	}
+	var plan *comparisonPlan
+	if args[0] == "compare" {
+		var err error
+		plan, err = comparison.load()
+		if err != nil {
+			return err
+		}
+	}
+	var policy *correlation.Policy
+	var at time.Time
+	if args[0] == "correlate" {
+		data, err := readInput(policyFile, 256<<10)
+		if err != nil {
+			return fmt.Errorf("--policy: %w", err)
+		}
+		policy, err = correlation.Parse(data)
+		if err != nil {
+			return err
+		}
+		if check {
+			if instant != "" {
+				return errors.New("--at cannot be combined with --check")
+			}
+			_, err = fmt.Fprintln(out, "correlation policy valid", policy.Version)
+			return err
+		}
+		at, err = correlation.ParseAt(instant)
+		if err != nil {
+			return err
+		}
+	}
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
+	}
+	var incidents *shadow.Worker
+	if i := cfg.Incidents; i != nil && (args[0] == "serve" || args[0] == "validate") {
+		data, err := readInput(i.PolicyFile, 256<<10)
+		if err != nil {
+			return fmt.Errorf("incidents.policy_file: %w", err)
+		}
+		p, err := correlation.Parse(data)
+		if err != nil {
+			return fmt.Errorf("incidents.policy_file: %w", err)
+		}
+		incidents = shadow.New(p, incident.Settings{Wait: i.Wait, StableFor: i.StableFor, FlapWindow: i.FlapWindow, FlapTransitions: i.FlapTransitions}, *i.MinMembers)
 	}
 	if args[0] == "validate" {
 		_, err := fmt.Fprintln(out, "configuration valid")
@@ -101,6 +167,19 @@ func runCLI(args []string, out io.Writer) error {
 		Retention:      storage.Retention{OccurrenceDays: cfg.Retention.OccurrenceDays, JournalDays: cfg.Retention.JournalDays},
 		Annotations:    storage.AnnotationPolicy{Redact: cfg.Retention.RedactAnnotations, SamplePercent: cfg.Retention.AnnotationSamplePercent},
 	}
+	if policy != nil {
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		store, err := storage.OpenReadOnly(ctx, db)
+		if err != nil {
+			return err
+		}
+		report, err := correlation.Run(ctx, store, policy, at, time.Now().UTC())
+		if err := errors.Join(err, store.Close()); err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(report)
+	}
 	if args[0] == "migrate" {
 		if err := storage.Migrate(ctx, db); err != nil {
 			return err
@@ -108,7 +187,7 @@ func runCLI(args []string, out io.Writer) error {
 		_, err := fmt.Fprintln(out, "storage migrations applied")
 		return err
 	}
-	if args[0] == "replay" {
+	if args[0] == "replay" || args[0] == "compare" {
 		filter, err := replay.Parse(from, to, source, labels)
 		if err != nil {
 			return err
@@ -120,6 +199,9 @@ func runCLI(args []string, out io.Writer) error {
 		result, err := replay.Run(ctx, store, filter, time.Now().UTC())
 		if err := errors.Join(err, store.Close()); err != nil {
 			return err
+		}
+		if plan != nil {
+			return plan.run(ctx, result, out)
 		}
 		return json.NewEncoder(out).Encode(result)
 	}
@@ -133,13 +215,13 @@ func runCLI(args []string, out io.Writer) error {
 		return err
 	}
 	workerCtx, cancel := context.WithCancel(ctx)
-	workerDone := make(chan struct{})
-	go func() {
-		defer close(workerDone)
-		store.Run(workerCtx)
-	}()
+	var workers sync.WaitGroup
+	workers.Go(func() { store.Run(workerCtx) })
+	if incidents != nil {
+		workers.Go(func() { incidents.Run(workerCtx, store) })
+	}
 	err = httpapi.Serve(ctx, cfg.Server.Listen, cfg.Server.InternalListen, version, store, policies)
 	cancel()
-	<-workerDone
+	workers.Wait()
 	return errors.Join(err, store.Close())
 }

@@ -1,0 +1,11 @@
+apiVersion: alertforge.io/v1alpha1
+kind: CorrelationPolicy
+rules:
+  - name: by-environment-instance-cluster
+    match: 'status == "firing"'
+    group_by: [environment, instance, cluster]
+    window: 24h
+    missing: isolate
+    cross_source: false
+    aggregates:
+      - {name: alert_types, function: count_distinct, label: alertname}

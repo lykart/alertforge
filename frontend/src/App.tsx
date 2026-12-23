@@ -1,6 +1,6 @@
 import { useIsFetching, useQueryClient } from '@tanstack/react-query'
-import { BellRing, Clock3, History, Layers3, LayoutDashboard, Moon, Pause, Server, ShieldCheck, Sun } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { BellRing, Clock3, FileCode2, History, Layers3, LayoutDashboard, Moon, Network, Pause, Server, ShieldCheck, Siren, Sun } from 'lucide-react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useMatch } from 'react-router-dom'
 import { setAuthorization } from './api'
 import { QuickSearch } from './components/QuickSearch'
@@ -9,7 +9,6 @@ import { Button } from './components/ui/button'
 import { cn } from './lib/utils'
 import { Alerts } from './pages/Alerts'
 import { Overview } from './pages/Overview'
-import { Replay } from './pages/Replay'
 import { Timeline } from './pages/Timeline'
 import { Sources } from './pages/Sources'
 import { System } from './pages/System'
@@ -20,11 +19,18 @@ if (theme === 'dark' || (!theme && matchMedia('(prefers-color-scheme: dark)').ma
   document.documentElement.classList.add('dark')
 }
 
+const Replay = lazy(() => import('./pages/Replay').then(module => ({ default: module.Replay })))
+const Rules = lazy(() => import('./pages/Rules'))
+const Correlation = lazy(() => import('./pages/Correlation'))
+const Incidents = lazy(() => import('./pages/Incidents'))
 const groups = [
   [
     { path: '/overview', label: 'Overview', icon: LayoutDashboard, page: Overview },
     { path: '/alerts', label: 'Alerts', icon: BellRing, page: Alerts },
+    { path: '/incidents', label: 'Incidents', icon: Siren, page: Incidents },
     { path: '/replay', label: 'Replay', icon: History, page: Replay },
+    { path: '/rules', label: 'Rules', icon: FileCode2, page: Rules },
+    { path: '/correlation', label: 'Correlation', icon: Network, page: Correlation },
   ],
   [
     { path: '/sources', label: 'Sources', icon: Layers3, page: Sources },
@@ -35,7 +41,7 @@ const sections = groups.flat()
 
 function Navigation() {
   return (
-    <nav aria-label="Main" className="flex border-b bg-card px-1 lg:fixed lg:inset-y-0 lg:left-0 lg:w-56 lg:flex-col lg:overflow-y-auto lg:border-r lg:border-b-0 lg:px-3">
+    <nav aria-label="Main" className="flex flex-wrap border-b bg-card px-1 lg:fixed lg:inset-y-0 lg:left-0 lg:w-56 lg:flex-col lg:flex-nowrap lg:overflow-y-auto lg:border-r lg:border-b-0 lg:px-3">
       <Link to="/overview" className="hidden min-h-14 items-center gap-2.5 px-2 text-lg font-bold tracking-tight lg:flex">
         <img src={`${import.meta.env.BASE_URL}mark.svg`} width="30" height="30" alt="" />
         AlertForge
@@ -44,10 +50,10 @@ function Navigation() {
         <div key={group[0].path} className="contents lg:grid lg:gap-1 lg:border-t lg:py-4">
           {group.map(({ path, label, icon: Icon }) => (
             <NavLink key={path} to={path} className={({ isActive }) => cn(
-              'flex min-h-11 flex-1 items-center justify-center gap-2 border-b-2 text-xs font-medium sm:text-sm lg:min-h-9 lg:justify-start lg:gap-3 lg:rounded-md lg:border-b-0 lg:border-l-2 lg:px-3',
+              'flex min-h-10 flex-1 basis-1/4 items-center justify-center gap-1.5 border-b-2 text-xs font-medium min-[510px]:basis-auto md:text-sm lg:min-h-9 lg:justify-start lg:gap-3 lg:rounded-md lg:border-b-0 lg:border-l-2 lg:px-3',
               isActive ? 'border-brand text-primary lg:bg-accent lg:text-accent-foreground' : 'border-transparent text-muted-foreground hover:bg-muted hover:text-foreground',
             )}>
-              <Icon size={17} className="hidden sm:block" />{label}
+              <Icon size={17} className="hidden md:block" />{label}
             </NavLink>
           ))}
         </div>
@@ -89,7 +95,7 @@ function AutoRefresh({ paused }: { paused: boolean }) {
     return () => window.clearInterval(timer)
   }, [client, paused, seconds])
   if (paused) return seconds ? (
-    <span className="flex items-center gap-1.5 text-xs text-muted-foreground" title="Auto-refresh paused during replay">
+    <span className="flex items-center gap-1.5 text-xs text-muted-foreground" title="Auto-refresh paused during simulation">
       <Pause size={14} /> Paused
     </span>
   ) : null
@@ -132,18 +138,20 @@ export function App() {
         </Link>
         <QuickSearch key={session} sections={sections} />
         <div className="ml-auto flex items-center gap-1 sm:gap-2">
-          <AutoRefresh paused={current.page === Replay} />
+          <AutoRefresh paused={current.page === Replay || current.page === Rules || current.page === Correlation} />
           <ThemeToggle />
           <ReaderAccess onChange={changeAccess} />
         </div>
       </header>
       <Navigation />
       <main className="mx-auto max-w-[1600px] px-3 py-5 sm:px-6 lg:px-8 lg:py-6">
-        <Routes key={session}>
-          {sections.map(({ path, page: Page }) => <Route key={path} path={path} element={<Page />} />)}
-          <Route path="/alerts/:id" element={<Timeline />} />
-          <Route path="*" element={<Navigate to="/overview" replace />} />
-        </Routes>
+        <Suspense fallback={<p role="status">Loading workspace…</p>}>
+          <Routes key={session}>
+            {sections.map(({ path, page: Page }) => <Route key={path} path={path} element={<Page />} />)}
+            <Route path="/alerts/:id" element={<Timeline />} />
+            <Route path="*" element={<Navigate to="/overview" replace />} />
+          </Routes>
+        </Suspense>
       </main>
     </div>
   )
