@@ -1,0 +1,4 @@
+apiVersion: alertforge.io/v1alpha1
+kind: Configuration
+server:
+  listen: "127.0.0.1:9093"

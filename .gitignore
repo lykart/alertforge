@@ -1,0 +1,7 @@
+/IMPLEMENTATION.md
+/bin/
+/dist/
+/data/
+/coverage.out
+/.env
+/alertforge.local.yaml

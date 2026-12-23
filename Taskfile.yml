@@ -1,0 +1,76 @@
+version: '3'
+
+tasks:
+  default:
+    cmds:
+      - task --list
+    silent: true
+
+  build:
+    desc: Build the local binary
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - go build -trimpath -o bin/alertforge ./cmd/alertforge
+
+  validate:
+    desc: Validate the local and container configurations
+    cmds:
+      - go run ./cmd/alertforge validate --config alertforge.yaml
+      - go run ./cmd/alertforge validate --config configs/container.yaml
+
+  serve:
+    desc: Run the HTTP server from Go source
+    cmds:
+      - go run ./cmd/alertforge serve {{.CLI_ARGS}}
+
+  fmt:
+    desc: Format Go sources
+    cmds:
+      - go fmt ./...
+
+  lint:
+    desc: Check formatting, module files and Go code
+    cmds:
+      - test -z "$(gofmt -l cmd internal)"
+      - go mod tidy -diff
+      - go vet ./...
+      - go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./...
+
+  test:
+    desc: Run tests with the race detector
+    cmds:
+      - go test -race ./...
+
+  check:
+    desc: Run the local CI checks
+    cmds:
+      - task: lint
+      - task: test
+      - task: validate
+      - task: build
+
+  image:
+    desc: Build the local container image
+    cmds:
+      - docker compose build
+
+  up:
+    desc: Build and start AlertForge with Docker Compose
+    cmds:
+      - docker compose up --build -d
+
+  logs:
+    desc: Follow AlertForge logs
+    cmds:
+      - docker compose logs -f alertforge
+
+  down:
+    desc: Stop and remove the local Compose stack
+    cmds:
+      - docker compose down
+
+  snapshot:
+    desc: Build release archives locally without publishing
+    cmds:
+      - goreleaser release --snapshot --clean

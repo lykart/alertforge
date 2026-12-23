@@ -1,0 +1,8 @@
+services:
+  alertforge:
+    build: .
+    image: alertforge:dev
+    read_only: true
+    stop_grace_period: 15s
+    ports:
+      - "127.0.0.1:${ALERTFORGE_PORT:-9093}:9093"

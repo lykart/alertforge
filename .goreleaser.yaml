@@ -1,0 +1,21 @@
+version: 2
+project_name: alertforge
+builds:
+  - main: ./cmd/alertforge
+    binary: alertforge
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: darwin
+        goarch: amd64
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+archives:
+  - formats: [tar.gz]
+    files:
+      - LICENSE
+      - README.md
+      - alertforge.yaml
+checksum:
+  name_template: checksums.txt
