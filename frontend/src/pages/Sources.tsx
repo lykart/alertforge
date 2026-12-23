@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { api, unwrap, type Source } from '../api'
+import { Companion } from './Companion'
 import { Feedback, Heading, HistoryNotice, Pager, panel, Timestamp, usePaging } from './shared'
 
 const columns = 'grid items-center gap-x-3 gap-y-1 px-3 py-2 sm:grid-cols-[minmax(0,1fr)_10rem_5rem_5rem_1rem]'
@@ -31,11 +32,20 @@ export function Sources() {
     queryKey: ['sources', paging.query],
     queryFn: async ({ signal }) => unwrap(await api.GET('/api/v1/sources', { params: { query: paging.query }, signal })),
   })
+  const companion = useQuery({
+    queryKey: ['companion'],
+    queryFn: async ({ signal }) => unwrap(await api.GET('/api/v1/companion', { signal })),
+  })
   const page = request.data
   return (
     <div className="space-y-3">
-      <Heading title="Sources" description="Current alert counts by source. Select a source to view its history." request={request} />
+      <Heading title="Sources" description="Current alert counts by source. Select a source to view its history." request={{
+        isFetching: request.isFetching || companion.isFetching,
+        error: request.error ?? companion.error,
+        refetch: () => Promise.all([request.refetch(), companion.refetch()]),
+      }} />
       {page && <HistoryNotice history={page.history} />}
+      {companion.error ? <Feedback request={companion} /> : companion.data && <Companion status={companion.data} />}
       {page?.data.length && !request.error ? (
         <section className={`${panel} overflow-hidden`}>
           <div className={`${columns} max-sm:hidden border-b bg-muted/60 text-right text-xs font-medium text-muted-foreground`}>

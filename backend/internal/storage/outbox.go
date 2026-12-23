@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -20,17 +21,24 @@ func (s *Store) journal(ctx context.Context, q *db.Queries, e Entry) error {
 	if err != nil {
 		return err
 	}
+	return s.enqueueHistory(ctx, q, payload, e.Kind == string(alert.Updated), e.ObservedAt)
+}
+
+func (s *Store) enqueueHistory(ctx context.Context, q *db.Queries, payload []byte, lowPriority bool, observed time.Time) error {
 	stats, err := q.Buffer(ctx)
 	if err != nil {
 		return err
 	}
 	limit := s.maxBufferBytes
-	if e.Kind == string(alert.Updated) {
+	if lowPriority {
 		limit -= limit / 4
 	}
 	size := int64(len(payload))
 	if size > limit-stats.PendingBytes || !hasBufferSpace(s.stateDir, size) {
-		return q.RecordGap(ctx, sql.NullInt64{Int64: e.ObservedAt.UnixNano(), Valid: true})
+		if observed.IsZero() {
+			return ErrEventBackpressure
+		}
+		return q.RecordGap(ctx, sql.NullInt64{Int64: observed.UnixNano(), Valid: true})
 	}
 	seq, err := q.NextSequence(ctx)
 	if err != nil {
@@ -70,11 +78,20 @@ func (s *Store) Export(ctx context.Context, limit int) (int, error) {
 	}
 	err = transaction(ctx, s.history, func(q *db.Queries) error {
 		for _, row := range rows {
-			var e Entry
+			var e struct {
+				Entry
+				Event *pendingEvent
+			}
 			if err := json.Unmarshal([]byte(row.Payload), &e); err != nil {
 				return err
 			}
-			if err := writeHistory(ctx, q, e); err != nil {
+			if e.Event != nil {
+				if err := writeEvent(ctx, q, *e.Event); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := writeHistory(ctx, q, e.Entry); err != nil {
 				return err
 			}
 		}

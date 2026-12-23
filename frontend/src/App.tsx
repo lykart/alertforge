@@ -11,6 +11,7 @@ import { Alerts } from './pages/Alerts'
 import { Overview } from './pages/Overview'
 import { Timeline } from './pages/Timeline'
 import { Sources } from './pages/Sources'
+import { Activity } from 'lucide-react'
 import { System } from './pages/System'
 
 let theme
@@ -25,6 +26,7 @@ const Correlation = lazy(() => import('./pages/Correlation'))
 const Incidents = lazy(() => import('./pages/Incidents'))
 const Routing = lazy(() => import('./pages/Routing'))
 const Notifications = lazy(() => import('./pages/Notifications'))
+const Events = lazy(() => import('./pages/Events'))
 const Silences = lazy(() => import('./pages/Silences'))
 const groups = [
   [
@@ -39,6 +41,7 @@ const groups = [
     { path: '/silences', label: 'Silences', icon: BellOff, page: Silences },
   ],
   [
+    { path: '/events', label: 'Events', icon: Activity, page: Events },
     { path: '/sources', label: 'Sources', icon: Layers3, page: Sources },
     { path: '/system', label: 'System', icon: Server, page: System },
   ],

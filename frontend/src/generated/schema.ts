@@ -4,6 +4,72 @@
  */
 
 export interface paths {
+    "/api/v1/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listEvents"];
+        put?: never;
+        /** @description Atomic event batch on the ingestion listener. Source comes from auth.ingest. */
+        post: operations["ingestEvents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/gateway": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["gatewayStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/alertmanager/webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Alertmanager v4 grouped notifications on the ingestion listener. Requires companion.webhook and auth.ingest. */
+        post: operations["companionWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["companionStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/suppression": {
         parameters: {
             query?: never;
@@ -364,6 +430,90 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        EventReport: {
+            next?: number;
+            dailyTruncated: boolean;
+            sourcesTruncated: boolean;
+            staleAfterSeconds: number;
+            history: {
+                available: boolean;
+                pendingBytes: number;
+                dropped: number;
+            };
+            data: {
+                sequence: number;
+                sourceId: string;
+                id: string;
+                type: string;
+                /** Format: date-time */
+                occurredAt: string;
+                /** Format: date-time */
+                observedAt: string;
+                weight: number;
+                labels?: {
+                    [key: string]: string;
+                };
+            }[];
+            daily: {
+                /** Format: date */
+                day: string;
+                sourceId: string;
+                type: string;
+                count: number;
+                weight: number;
+                distinct: number;
+                capped: boolean;
+            }[];
+            sources: {
+                sourceId: string;
+                /** Format: date-time */
+                lastSeenAt: string;
+                /** Format: date-time */
+                lastEventAt?: string;
+                /** @enum {string} */
+                status: "fresh" | "stale";
+            }[];
+        };
+        Companion: {
+            enabled: boolean;
+            sourceId?: string;
+            /** Format: date-time */
+            lastSuccess?: string;
+            /** Format: date-time */
+            lastWebhook?: string;
+            /** Format: date-time */
+            lastFailure?: string;
+            ignored?: number;
+            truncated?: number;
+            inferred?: number;
+            failures?: number;
+            alerts?: {
+                id: string;
+                state: string;
+                missing: number;
+                /** Format: date-time */
+                missingSince?: string;
+                silencedBy?: string[] | null;
+                inhibitedBy?: string[] | null;
+                mutedBy?: string[] | null;
+            }[];
+            silences?: {
+                id: string;
+                status: string;
+                comment: string;
+                createdBy: string;
+                /** Format: date-time */
+                startsAt: string;
+                /** Format: date-time */
+                endsAt: string;
+                matchers: {
+                    name: string;
+                    value: string;
+                    isRegex: boolean;
+                    isEqual: boolean;
+                }[];
+            }[];
+        };
         SilenceInput: {
             id?: string;
             revision?: number;
@@ -687,7 +837,7 @@ export interface components {
             /** Format: int64 */
             sequence: number;
             /** @enum {string} */
-            kind: "opened" | "updated" | "closed" | "restored" | "corrected" | "expired" | "superseded";
+            kind: "opened" | "updated" | "closed" | "restored" | "corrected" | "expired" | "superseded" | "inferred_end";
             /** Format: date-time */
             observedAt: string;
             alert: components["schemas"]["Alert"];
@@ -836,6 +986,222 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listEvents: {
+        parameters: {
+            query?: {
+                source?: string;
+                type?: string;
+                from?: string;
+                to?: string;
+                before?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Event records, UTC daily summaries and independent source freshness */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventReport"];
+                };
+            };
+            /** @description Invalid filter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Read unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    ingestEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    heartbeat?: boolean;
+                    events?: {
+                        id: string;
+                        type: string;
+                        /** Format: date-time */
+                        occurredAt: string;
+                        /** @default 1 */
+                        weight?: number;
+                        distinctKey?: string;
+                        labels?: {
+                            [key: string]: string;
+                        };
+                    }[];
+                } | {
+                    /** @constant */
+                    heartbeat: true;
+                } | {
+                    events: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Committed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        accepted: number;
+                        duplicates: number;
+                    };
+                };
+            };
+            /** @description Invalid batch */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Identity conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Limit exceeded */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Expected JSON */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Storage unavailable or buffer full */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    gatewayStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Gateway publication counters since process start */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        enabled: boolean;
+                        ticks: number;
+                        failures: number;
+                        firing: number;
+                        resolved: number;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    companionWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @constant */
+                    version: "4";
+                    groupKey: string;
+                    truncatedAlerts: number;
+                    alerts: Record<string, never>[];
+                };
+            };
+        };
+        responses: {
+            /** @description Committed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Wrong source */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description State unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    companionStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Passive Alertmanager observation and reconciliation state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Companion"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
     suppressionState: {
         parameters: {
             query?: never;

@@ -48,6 +48,12 @@ auth:
     body: JSON.stringify(Array.from({ length: 20 }, (_, i) => ({ labels: { alertname: `Test${i}` } }))),
   });
   assert.equal(batch.status, 204);
+  const event = {id: "batch-001", type: "reject", occurredAt: new Date().toISOString(), weight: 570, labels: {region: "east"}};
+  const receipt = await fetch(`${base}/api/v1/events`, {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({events: [event, event]}),
+  });
+  assert.deepEqual(await receipt.json(), {accepted: 1, duplicates: 1});
   browser = await chromium.launch();
   const page = await browser.newPage();
   page.setDefaultTimeout(8000);
@@ -56,6 +62,10 @@ auth:
   page.on("response", response => {
     if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`);
   });
+  await page.goto(`${base}/ui/events`);
+  await page.locator('ul[aria-label="Daily activity"] li').filter({hasText: "570"}).waitFor();
+  await page.locator('ol[aria-label="Events"] summary').click();
+  await page.getByText("east", {exact: true}).first().waitFor();
   await page.goto(`${base}/ui/`);
   await page.waitForURL(/\/ui\/overview$/);
   await page.getByText("21 in 24h").waitFor();

@@ -1,0 +1,15 @@
+apiVersion: alertforge.io/v1alpha1
+kind: RoutingPolicy
+routes:
+  - name: direct
+    target: alert
+    match: 'labels["alertname"] == "Direct"'
+    receiver: demo
+    group_wait: 0s
+    group_interval: 1s
+  - name: correlated
+    target: incident
+    match: 'true'
+    receiver: demo
+    group_wait: 0s
+    group_interval: 1s

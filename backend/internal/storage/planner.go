@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/lykart/alertforge/internal/notification"
@@ -25,6 +26,17 @@ type SuppressionView struct {
 
 func (s *Store) Suppression(ctx context.Context) (SuppressionView, error) {
 	view := SuppressionView{Enabled: s.planner != nil, Muted: map[string][]string{}}
+	if s.companionSource != "" {
+		c, err := readCompanion(ctx, db.New(s.state))
+		if err != nil {
+			return view, err
+		}
+		for _, a := range c.Active {
+			if a.State == "suppressed" {
+				view.Muted[a.ID] = []string{"alertmanager:suppressed"}
+			}
+		}
+	}
 	if !view.Enabled {
 		return view, nil
 	}
@@ -39,9 +51,7 @@ func (s *Store) Suppression(ctx context.Context) (SuppressionView, error) {
 	if err := json.Unmarshal([]byte(row.Snapshot), &snapshot); err != nil {
 		return view, err
 	}
-	if snapshot.Muted != nil {
-		view.Muted = snapshot.Muted
-	}
+	maps.Copy(view.Muted, snapshot.Muted)
 	return view, nil
 }
 
@@ -81,6 +91,20 @@ func (s *Store) planNotifications(ctx context.Context, q *db.Queries, now time.T
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	var inputs RoutingInputs
+	if err := s.routingInputs(ctx, q, now, &inputs); err != nil {
+		return err
+	}
+	return s.reconcile(ctx, q, now, checkpoint, inputs)
+}
+
+type RoutingInputs struct {
+	Alerts    []Entry
+	Incidents []Decision
+	next      time.Time
+}
+
+func (s *Store) routingInputs(ctx context.Context, q *db.Queries, now time.Time, inputs *RoutingInputs) error {
 	alerts, err := q.RoutingAlerts(ctx, sql.NullInt64{Int64: now.UnixNano(), Valid: true})
 	if err != nil {
 		return err
@@ -93,9 +117,8 @@ func (s *Store) planNotifications(ctx context.Context, q *db.Queries, now time.T
 		return ErrRecordingLimit
 	}
 	remaining := maxRecordingBytes
-	var next time.Time
-	entries := make([]Entry, len(alerts))
-	for i, raw := range alerts {
+	entries := make([]Entry, 0, len(alerts))
+	for _, raw := range alerts {
 		remaining -= len(raw)
 		if remaining < 0 {
 			return ErrRecordingLimit
@@ -104,30 +127,49 @@ func (s *Store) planNotifications(ctx context.Context, q *db.Queries, now time.T
 		if err := json.Unmarshal([]byte(raw), &r); err != nil {
 			return err
 		}
+		if s.companionSource != "" && r.SourceID == s.companionSource {
+			continue
+		}
 		if r.ChangeKind == "" {
 			r.ChangeKind, r.ChangeAt, r.ChangeRevision = "opened", r.Occurrence.FirstSeenAt, 1
 		}
-		entries[i] = Entry{Sequence: int64(r.ChangeRevision), Kind: r.ChangeKind, ObservedAt: r.ChangeAt, Record: r}
-		if next.IsZero() || r.Occurrence.ValidUntil.Before(next) {
-			next = r.Occurrence.ValidUntil
+		entries = append(entries, Entry{Sequence: int64(r.ChangeRevision), Kind: r.ChangeKind, ObservedAt: r.ChangeAt, Record: r})
+		if inputs.next.IsZero() || r.Occurrence.ValidUntil.Before(inputs.next) {
+			inputs.next = r.Occurrence.ValidUntil
 		}
 	}
-	decisions := make([]Decision, len(incidents))
-	for i, row := range incidents {
+	decisions := make([]Decision, 0, len(incidents))
+	for _, row := range incidents {
 		remaining -= len(row.Snapshot)
 		if remaining < 0 {
 			return ErrRecordingLimit
 		}
-		if err := json.Unmarshal([]byte(row.Snapshot), &decisions[i].Incident); err != nil {
+		d := Decision{Sequence: row.Seq}
+		if err := json.Unmarshal([]byte(row.Snapshot), &d.Incident); err != nil {
 			return err
 		}
-		decisions[i].Sequence = row.Seq
+		passive := false
+		for _, m := range d.Incident.Members {
+			if s.companionSource != "" && m.SourceID == s.companionSource {
+				passive = true
+				break
+			}
+		}
+		if !passive {
+			decisions = append(decisions, d)
+		}
 	}
+	inputs.Alerts, inputs.Incidents = entries, decisions
+	return nil
+}
+
+func (s *Store) reconcile(ctx context.Context, q *db.Queries, now time.Time, checkpoint db.RoutingCheckpointRow, inputs RoutingInputs) error {
+	next := inputs.next
 	silences, err := plannedSilences(ctx, q, now)
 	if err != nil {
 		return err
 	}
-	snapshot, due, batch, err := s.planner.Plan(ctx, checkpoint.Snapshot, now, entries, decisions, silences)
+	snapshot, due, batch, err := s.planner.Plan(ctx, checkpoint.Snapshot, now, inputs.Alerts, inputs.Incidents, silences)
 	if err != nil {
 		return err
 	}

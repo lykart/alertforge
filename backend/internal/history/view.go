@@ -25,6 +25,9 @@ type Alert struct {
 
 func View(r storage.Record) Alert {
 	o := r.Occurrence
+	if o.ValidUntil.Equal(alert.OpenEnded()) {
+		o.ValidUntil = time.Time{}
+	}
 	if o.Annotations == nil {
 		o.Annotations = map[string]string{}
 	}

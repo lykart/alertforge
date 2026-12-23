@@ -204,6 +204,17 @@ uses a fixed source (`anonymous` by default), ignoring claimed identities.
 
 ### Ingestion
 
+For weighted records with external IDs, use [Events](docs/events.md).
+The console shows daily totals and source freshness at `/ui/events`.
+
+To observe an existing Alertmanager, use the separate
+[Companion webhook and reconciliation API](docs/companion.md).
+The grouped webhook is not a direct alert array.
+
+To publish selected alert and incident state to Alertmanager, see
+[Gateway and fallback routing](docs/gateway.md). Gateway is an independent
+opt-in: even with native delivery in `shadow`, it makes real API requests.
+
 To enable bearer authentication for ingestion only:
 
 ```yaml

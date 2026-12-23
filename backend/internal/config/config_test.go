@@ -8,6 +8,31 @@ import (
 	"time"
 )
 
+func TestAlertmanagerAdapters(t *testing.T) {
+	const header = "apiVersion: alertforge.io/v1alpha1\nkind: Configuration\nserver: {listen: ':9093'}\n"
+	const routes = "notifications: {policy_file: routes.yaml}\n"
+	const publish = "gateway: {url: 'http://example.test', sources: [direct], alerts: true}"
+	c, err := parse([]byte(header + routes + publish))
+	if err != nil || c.Gateway.Lease != 2*time.Minute || c.Companion != nil {
+		t.Fatalf("defaults: %+v %v", c.Gateway, err)
+	}
+	for _, bad := range []string{
+		publish,
+		routes + strings.Replace(publish, "direct", "am-demo", 1),
+		routes + strings.Replace(publish, "direct", "direct, direct", 1),
+		routes + strings.Replace(publish, "alerts: true", "incidents: true", 1),
+		routes + strings.Replace(publish, "alerts: true", "alerts: true, interval: 10s, lease: 12s", 1),
+		"companion: {webhook: true}",
+		"companion: {url: 'http://example.test', source_id: direct}",
+		"companion: {url: 'http://example.test', missing_snapshots: 1, missing_grace: 1m}",
+		"companion: {url: 'http://example.test', missing_snapshots: 3}",
+	} {
+		if _, err := parse([]byte(header + bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
 func TestIncidents(t *testing.T) {
 	const prefix = "apiVersion: alertforge.io/v1alpha1\nkind: Configuration\nserver: {listen: ':9093'}\nincidents: "
 	cfg, err := parse([]byte(prefix + "{policy_file: rules.yaml, wait: 2m, stable_for: 5s, flap_window: 1h, flap_transitions: 5}"))

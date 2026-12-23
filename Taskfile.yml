@@ -196,6 +196,18 @@ tasks:
       - docker build -t alertforge:e2e .
       - python3 test/e2e/run.py
 
+  test:companion:
+    desc: Exercise webhook and API reconciliation with Alertmanager v0.35.1
+    cmds:
+      - docker build -t alertforge:e2e .
+      - python3 test/alertmanager/run.py companion
+
+  test:gateway:
+    desc: Exercise publishing, renewal and resolution against Alertmanager v0.35.1
+    cmds:
+      - docker build -t alertforge:e2e .
+      - python3 test/alertmanager/run.py gateway
+
   integration:
     desc: Run storage contracts with a disposable PostgreSQL instance
     env:

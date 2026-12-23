@@ -4,6 +4,38 @@
 
 package db
 
+import (
+	"database/sql"
+)
+
+type EventDaily struct {
+	DayUtc        string
+	SourceID      string
+	EventType     string
+	Total         int64
+	Weight        int64
+	DistinctCount int32
+	Capped        bool
+	Hashes        string
+}
+
+type EventLog struct {
+	Seq        int64
+	SourceID   string
+	EventType  string
+	ExternalID string
+	OccurredNs int64
+	ObservedNs int64
+	Weight     int64
+	Labels     string
+}
+
+type EventSource struct {
+	SourceID string
+	SeenNs   int64
+	EventNs  sql.NullInt64
+}
+
 type HistoryOutbox struct {
 	Seq       int64
 	Payload   string

@@ -1,0 +1,17 @@
+apiVersion: alertforge.io/v1alpha1
+kind: Configuration
+server:
+  listen: ":9093"
+storage:
+  state:
+    driver: sqlite
+    path: /data/alertforge.db
+auth:
+  default: {type: none}
+companion:
+  url: http://alertmanager:9093
+  source_id: am-demo
+  interval: 2s
+  missing_snapshots: 2
+  missing_grace: 4s
+  webhook: true

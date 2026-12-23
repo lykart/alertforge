@@ -1,4 +1,4 @@
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { ChevronDown } from 'lucide-react'
 import { useState } from 'react'
 import { api, unwrap } from '../api'
@@ -102,6 +102,10 @@ function JobRow({ job }: { job: Job }) {
 
 export default function Notifications() {
   const [status, setStatus] = useState<Status>()
+  const gateway = useQuery({
+    queryKey: ['gateway'],
+    queryFn: async ({ signal }) => unwrap(await api.GET('/api/v1/gateway', { signal })),
+  })
   const request = useInfiniteQuery({
     queryKey: ['notifications', { status }],
     initialPageParam: undefined as number | undefined,
@@ -114,8 +118,22 @@ export default function Notifications() {
   const jobs = request.data?.pages.flatMap(page => page.data) ?? []
   return (
     <div className="space-y-4">
-      <Heading title="Notifications" request={request}
+      <Heading title="Notifications" request={{
+        isFetching: request.isFetching || gateway.isFetching,
+        error: request.error ?? gateway.error,
+        refetch: () => Promise.all([request.refetch(), gateway.refetch()]),
+      }}
         description="Live jobs contact configured receivers. Test jobs go to a local sink. Shadow jobs are never sent." />
+      {gateway.data?.enabled && <section aria-label="Alertmanager Gateway" className={`${panel} space-y-2 p-3 text-xs`}>
+        <h2 className="text-sm font-semibold">Alertmanager Gateway</h2>
+        <p className="text-muted-foreground">Publishes alert state independently of native delivery. Counts since startup include renewals.</p>
+        <div className="flex flex-wrap gap-x-5 gap-y-1 tabular-nums">
+          <span>Cycles: {gateway.data.ticks}</span>
+          <span>Firing: {gateway.data.firing}</span>
+          <span>Resolved: {gateway.data.resolved}</span>
+          <span className={gateway.data.failures ? 'text-destructive' : ''}>Failed cycles: {gateway.data.failures}</span>
+        </div>
+      </section>}
       <section aria-label="Notification outbox" className={`${panel} @container text-xs wrap-anywhere`}>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/50 px-3 py-2">
           <label className="flex items-center gap-2 text-sm font-medium">

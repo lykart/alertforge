@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Add weighted events, atomic deduplication, source heartbeats and UTC
+  daily summaries with bounded distinct counts. Requires schema 7.
+
+- Publish selected direct alerts and synthetic incidents through the optional
+  Alertmanager Gateway, with durable identities, lease renewal, suppression
+  checks, explicit closures and counters in Notifications.
+
+- Add optional Alertmanager Companion ingestion, API v2 reconciliation,
+  passive suppression visibility, inferred-end evidence and Sources status.
+  Requires schema 6.
+
 - Add audited silences, separate write access, inhibition, maintenance
   and repeat windows, and suppression reasons in the console. Requires
   storage schema 5.

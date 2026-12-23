@@ -22,6 +22,17 @@ func (q *Queries) Acknowledge(ctx context.Context, seq int64) (int64, error) {
 	return result.RowsAffected()
 }
 
+const adapterCheckpoint = `-- name: AdapterCheckpoint :one
+SELECT snapshot FROM adapter_checkpoints WHERE adapter = $1
+`
+
+func (q *Queries) AdapterCheckpoint(ctx context.Context, adapter string) (string, error) {
+	row := q.db.QueryRowContext(ctx, adapterCheckpoint, adapter)
+	var snapshot string
+	err := row.Scan(&snapshot)
+	return snapshot, err
+}
+
 const addBytes = `-- name: AddBytes :exec
 UPDATE storage_meta SET pending_bytes = pending_bytes + $1 WHERE singleton = 1
 `
@@ -29,6 +40,40 @@ UPDATE storage_meta SET pending_bytes = pending_bytes + $1 WHERE singleton = 1
 func (q *Queries) AddBytes(ctx context.Context, pendingBytes int64) error {
 	_, err := q.db.ExecContext(ctx, addBytes, pendingBytes)
 	return err
+}
+
+const addEvent = `-- name: AddEvent :execrows
+INSERT INTO event_log (seq, source_id, event_type, external_id, occurred_ns, observed_ns, weight, labels)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (source_id, event_type, external_id) DO NOTHING
+`
+
+type AddEventParams struct {
+	Seq        int64
+	SourceID   string
+	EventType  string
+	ExternalID string
+	OccurredNs int64
+	ObservedNs int64
+	Weight     int64
+	Labels     string
+}
+
+func (q *Queries) AddEvent(ctx context.Context, arg AddEventParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, addEvent,
+		arg.Seq,
+		arg.SourceID,
+		arg.EventType,
+		arg.ExternalID,
+		arg.OccurredNs,
+		arg.ObservedNs,
+		arg.Weight,
+		arg.Labels,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const appendChange = `-- name: AppendChange :exec
@@ -186,6 +231,189 @@ type EnqueueParams struct {
 func (q *Queries) Enqueue(ctx context.Context, arg EnqueueParams) error {
 	_, err := q.db.ExecContext(ctx, enqueue, arg.Seq, arg.Payload, arg.SizeBytes)
 	return err
+}
+
+const eventDay = `-- name: EventDay :one
+SELECT day_utc, source_id, event_type, total, weight, distinct_count, capped, hashes FROM event_daily WHERE day_utc = $1 AND source_id = $2 AND event_type = $3
+`
+
+type EventDayParams struct {
+	DayUtc    string
+	SourceID  string
+	EventType string
+}
+
+func (q *Queries) EventDay(ctx context.Context, arg EventDayParams) (EventDaily, error) {
+	row := q.db.QueryRowContext(ctx, eventDay, arg.DayUtc, arg.SourceID, arg.EventType)
+	var i EventDaily
+	err := row.Scan(
+		&i.DayUtc,
+		&i.SourceID,
+		&i.EventType,
+		&i.Total,
+		&i.Weight,
+		&i.DistinctCount,
+		&i.Capped,
+		&i.Hashes,
+	)
+	return i, err
+}
+
+const eventDays = `-- name: EventDays :many
+SELECT day_utc, source_id, event_type, total, weight, distinct_count, capped FROM event_daily
+WHERE day_utc >= $1 AND day_utc < $2 AND (source_id = $3 OR $3 = '') AND (event_type = $4 OR $4 = '')
+ORDER BY day_utc DESC, source_id, event_type LIMIT 501
+`
+
+type EventDaysParams struct {
+	DayUtc    string
+	DayUtc_2  string
+	SourceID  string
+	EventType string
+}
+
+type EventDaysRow struct {
+	DayUtc        string
+	SourceID      string
+	EventType     string
+	Total         int64
+	Weight        int64
+	DistinctCount int32
+	Capped        bool
+}
+
+func (q *Queries) EventDays(ctx context.Context, arg EventDaysParams) ([]EventDaysRow, error) {
+	rows, err := q.db.QueryContext(ctx, eventDays,
+		arg.DayUtc,
+		arg.DayUtc_2,
+		arg.SourceID,
+		arg.EventType,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EventDaysRow
+	for rows.Next() {
+		var i EventDaysRow
+		if err := rows.Scan(
+			&i.DayUtc,
+			&i.SourceID,
+			&i.EventType,
+			&i.Total,
+			&i.Weight,
+			&i.DistinctCount,
+			&i.Capped,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const eventDigest = `-- name: EventDigest :one
+SELECT digest FROM event_receipts WHERE source_id = $1 AND event_type = $2 AND external_id = $3
+`
+
+type EventDigestParams struct {
+	SourceID   string
+	EventType  string
+	ExternalID string
+}
+
+func (q *Queries) EventDigest(ctx context.Context, arg EventDigestParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, eventDigest, arg.SourceID, arg.EventType, arg.ExternalID)
+	var digest string
+	err := row.Scan(&digest)
+	return digest, err
+}
+
+const eventRows = `-- name: EventRows :many
+SELECT seq, source_id, event_type, external_id, occurred_ns, observed_ns, weight, labels FROM event_log WHERE occurred_ns >= $1 AND occurred_ns < $2
+AND (source_id = $3 OR $3 = '') AND (event_type = $4 OR $4 = '') AND seq < $5
+ORDER BY seq DESC LIMIT $6
+`
+
+type EventRowsParams struct {
+	OccurredNs   int64
+	OccurredNs_2 int64
+	SourceID     string
+	EventType    string
+	Seq          int64
+	Limit        int32
+}
+
+func (q *Queries) EventRows(ctx context.Context, arg EventRowsParams) ([]EventLog, error) {
+	rows, err := q.db.QueryContext(ctx, eventRows,
+		arg.OccurredNs,
+		arg.OccurredNs_2,
+		arg.SourceID,
+		arg.EventType,
+		arg.Seq,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EventLog
+	for rows.Next() {
+		var i EventLog
+		if err := rows.Scan(
+			&i.Seq,
+			&i.SourceID,
+			&i.EventType,
+			&i.ExternalID,
+			&i.OccurredNs,
+			&i.ObservedNs,
+			&i.Weight,
+			&i.Labels,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const eventSources = `-- name: EventSources :many
+SELECT source_id, seen_ns, event_ns FROM event_sources WHERE source_id = $1 OR $1 = '' ORDER BY source_id LIMIT 201
+`
+
+func (q *Queries) EventSources(ctx context.Context, sourceID string) ([]EventSource, error) {
+	rows, err := q.db.QueryContext(ctx, eventSources, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EventSource
+	for rows.Next() {
+		var i EventSource
+		if err := rows.Scan(&i.SourceID, &i.SeenNs, &i.EventNs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const historical = `-- name: Historical :one
@@ -485,6 +713,63 @@ func (q *Queries) PruneDecisions(ctx context.Context, arg PruneDecisionsParams) 
 	return result.RowsAffected()
 }
 
+const pruneEventDays = `-- name: PruneEventDays :execrows
+DELETE FROM event_daily WHERE (day_utc,source_id,event_type) IN (
+    SELECT d.day_utc,d.source_id,d.event_type FROM event_daily d WHERE d.day_utc < $1 ORDER BY d.day_utc LIMIT $2
+)
+`
+
+type PruneEventDaysParams struct {
+	DayUtc string
+	Limit  int32
+}
+
+func (q *Queries) PruneEventDays(ctx context.Context, arg PruneEventDaysParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneEventDays, arg.DayUtc, arg.Limit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const pruneEventReceipts = `-- name: PruneEventReceipts :execrows
+DELETE FROM event_receipts WHERE (source_id,event_type,external_id) IN (
+    SELECT r.source_id,r.event_type,r.external_id FROM event_receipts r WHERE r.occurred_ns < $1 ORDER BY r.occurred_ns LIMIT $2
+)
+`
+
+type PruneEventReceiptsParams struct {
+	OccurredNs int64
+	Limit      int32
+}
+
+func (q *Queries) PruneEventReceipts(ctx context.Context, arg PruneEventReceiptsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneEventReceipts, arg.OccurredNs, arg.Limit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const pruneEvents = `-- name: PruneEvents :execrows
+DELETE FROM event_log WHERE seq IN (
+    SELECT e.seq FROM event_log e WHERE e.occurred_ns < $1 ORDER BY e.occurred_ns LIMIT $2
+)
+`
+
+type PruneEventsParams struct {
+	OccurredNs int64
+	Limit      int32
+}
+
+func (q *Queries) PruneEvents(ctx context.Context, arg PruneEventsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneEvents, arg.OccurredNs, arg.Limit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const pruneIdentity = `-- name: PruneIdentity :exec
 DELETE FROM alert_identities WHERE alert_identities.fingerprint = $1
 AND NOT EXISTS (SELECT 1 FROM alert_occurrences o WHERE o.fingerprint = alert_identities.fingerprint)
@@ -588,7 +873,7 @@ func (q *Queries) ResetNotifications(ctx context.Context, updatedNs int64) error
 }
 
 const routingAlerts = `-- name: RoutingAlerts :many
-SELECT snapshot FROM alert_state WHERE deadline_ns > $1 ORDER BY fingerprint LIMIT 10001
+SELECT snapshot FROM alert_state WHERE deadline_ns > $1 AND deadline_ns < 9223372036854775807 ORDER BY fingerprint LIMIT 10001
 `
 
 func (q *Queries) RoutingAlerts(ctx context.Context, deadlineNs sql.NullInt64) ([]string, error) {
@@ -672,6 +957,77 @@ func (q *Queries) RoutingIncidents(ctx context.Context) ([]RoutingIncidentsRow, 
 		return nil, err
 	}
 	return items, nil
+}
+
+const saveAdapterCheckpoint = `-- name: SaveAdapterCheckpoint :exec
+INSERT INTO adapter_checkpoints (adapter, snapshot) VALUES ($1, $2)
+ON CONFLICT (adapter) DO UPDATE SET snapshot = excluded.snapshot
+`
+
+type SaveAdapterCheckpointParams struct {
+	Adapter  string
+	Snapshot string
+}
+
+func (q *Queries) SaveAdapterCheckpoint(ctx context.Context, arg SaveAdapterCheckpointParams) error {
+	_, err := q.db.ExecContext(ctx, saveAdapterCheckpoint, arg.Adapter, arg.Snapshot)
+	return err
+}
+
+const saveEventDay = `-- name: SaveEventDay :exec
+INSERT INTO event_daily (day_utc, source_id, event_type, total, weight, distinct_count, capped, hashes)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (day_utc, source_id, event_type) DO UPDATE SET total = excluded.total,
+weight = excluded.weight, distinct_count = excluded.distinct_count, capped = excluded.capped, hashes = excluded.hashes
+`
+
+type SaveEventDayParams struct {
+	DayUtc        string
+	SourceID      string
+	EventType     string
+	Total         int64
+	Weight        int64
+	DistinctCount int32
+	Capped        bool
+	Hashes        string
+}
+
+func (q *Queries) SaveEventDay(ctx context.Context, arg SaveEventDayParams) error {
+	_, err := q.db.ExecContext(ctx, saveEventDay,
+		arg.DayUtc,
+		arg.SourceID,
+		arg.EventType,
+		arg.Total,
+		arg.Weight,
+		arg.DistinctCount,
+		arg.Capped,
+		arg.Hashes,
+	)
+	return err
+}
+
+const saveEventReceipt = `-- name: SaveEventReceipt :exec
+INSERT INTO event_receipts (source_id, event_type, external_id, digest, occurred_ns)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type SaveEventReceiptParams struct {
+	SourceID   string
+	EventType  string
+	ExternalID string
+	Digest     string
+	OccurredNs int64
+}
+
+func (q *Queries) SaveEventReceipt(ctx context.Context, arg SaveEventReceiptParams) error {
+	_, err := q.db.ExecContext(ctx, saveEventReceipt,
+		arg.SourceID,
+		arg.EventType,
+		arg.ExternalID,
+		arg.Digest,
+		arg.OccurredNs,
+	)
+	return err
 }
 
 const saveIdentity = `-- name: SaveIdentity :exec
@@ -944,6 +1300,24 @@ func (q *Queries) Timeline(ctx context.Context, arg TimelineParams) ([]TimelineR
 		return nil, err
 	}
 	return items, nil
+}
+
+const touchEventSource = `-- name: TouchEventSource :exec
+INSERT INTO event_sources (source_id, seen_ns, event_ns) VALUES ($1, $2, $3)
+ON CONFLICT (source_id) DO UPDATE SET
+    seen_ns = CASE WHEN excluded.seen_ns > event_sources.seen_ns THEN excluded.seen_ns ELSE event_sources.seen_ns END,
+    event_ns = CASE WHEN event_sources.event_ns IS NULL OR excluded.event_ns > event_sources.event_ns THEN excluded.event_ns ELSE event_sources.event_ns END
+`
+
+type TouchEventSourceParams struct {
+	SourceID string
+	SeenNs   int64
+	EventNs  sql.NullInt64
+}
+
+func (q *Queries) TouchEventSource(ctx context.Context, arg TouchEventSourceParams) error {
+	_, err := q.db.ExecContext(ctx, touchEventSource, arg.SourceID, arg.SeenNs, arg.EventNs)
+	return err
 }
 
 const updateNotification = `-- name: UpdateNotification :exec

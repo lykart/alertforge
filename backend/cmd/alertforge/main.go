@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/lykart/alertforge/internal/auth"
+	"github.com/lykart/alertforge/internal/companion"
 	"github.com/lykart/alertforge/internal/config"
 	"github.com/lykart/alertforge/internal/correlation"
 	"github.com/lykart/alertforge/internal/delivery"
+	"github.com/lykart/alertforge/internal/gateway"
 	"github.com/lykart/alertforge/internal/httpapi"
 	"github.com/lykart/alertforge/internal/incident"
 	"github.com/lykart/alertforge/internal/notification"
@@ -166,6 +168,27 @@ func runCLI(args []string, out io.Writer) error {
 		return err
 	}
 	var incidents *shadow.Worker
+	var adapters httpapi.Adapters
+	adapters.EventStaleAfter = cfg.EventStaleAfter
+	var publisher *companion.Client
+	if g := cfg.Gateway; g != nil && (args[0] == "serve" || args[0] == "validate") {
+		publisher, err = companion.NewClient(g.URL, g.TokenFile)
+		if err != nil {
+			return fmt.Errorf("gateway: %w", err)
+		}
+	}
+	var companionSource string
+	if c := cfg.Companion; c != nil && (args[0] == "serve" || args[0] == "validate") {
+		companionSource = c.SourceID
+		w := &companion.Worker{Settings: companion.Settings{SourceID: c.SourceID, Misses: c.Misses, Grace: c.Grace}, Interval: c.Interval, Webhook: c.Webhook}
+		if c.URL != "" {
+			w.Client, err = companion.NewClient(c.URL, c.TokenFile)
+			if err != nil {
+				return fmt.Errorf("companion: %w", err)
+			}
+		}
+		adapters.Companion = w
+	}
 	var planner storage.NotificationPlanner
 	var sender *delivery.Sender
 	if n := cfg.Notifications; n != nil && (args[0] == "serve" || args[0] == "validate") {
@@ -286,11 +309,29 @@ func runCLI(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := store.ConfigureCompanion(ctx, companionSource); err != nil {
+		return errors.Join(err, store.Close())
+	}
 	if err := store.ConfigureNotifications(ctx, planner, time.Now().UTC()); err != nil {
 		return errors.Join(errors.New("cannot initialize notification outbox; check policy, schema and queue capacity"), store.Close())
 	}
+	if g := cfg.Gateway; g != nil {
+		adapters.Gateway, err = gateway.New(store, publisher, gateway.Config{Target: g.URL, Sources: g.Sources, Alerts: g.Alerts, Incidents: g.Incidents, Interval: g.Interval, Lease: g.Lease})
+		if err != nil {
+			return errors.Join(err, store.Close())
+		}
+	}
 	workerCtx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
+	if w := adapters.Gateway; w != nil {
+		workers.Go(func() { w.Run(workerCtx) })
+	}
+	if w := adapters.Companion; w != nil {
+		w.Store = store
+		if w.Client != nil {
+			workers.Go(func() { w.Run(workerCtx) })
+		}
+	}
 	workers.Go(func() { store.Run(workerCtx) })
 	if sender != nil {
 		workers.Go(func() { notification.RunLive(workerCtx, store, sender, cfg.Notifications.MinInterval) })
@@ -301,7 +342,7 @@ func runCLI(args []string, out io.Writer) error {
 	if incidents != nil {
 		workers.Go(func() { incidents.Run(workerCtx, store) })
 	}
-	err = httpapi.Serve(ctx, cfg.Server.Listen, cfg.Server.InternalListen, version, store, policies)
+	err = httpapi.Serve(ctx, cfg.Server.Listen, cfg.Server.InternalListen, version, store, policies, adapters)
 	cancel()
 	workers.Wait()
 	return errors.Join(err, store.Close())

@@ -1,0 +1,30 @@
+services:
+  alertforge:
+    image: alertforge:e2e
+    pull_policy: never
+    volumes:
+      - ./companion.yaml:/alertforge.yaml:ro
+      - state:/data
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    command:
+      - --config.file=/alertmanager.yaml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volumes:
+      - ./alertmanager.yaml:/alertmanager.yaml:ro
+
+  receiver:
+    image: python:3.13-alpine
+    command: python /probe.py serve
+    volumes:
+      - ./probe.py:/probe.py:ro
+      - ./companion.py:/companion.py:ro
+
+networks:
+  default:
+    internal: true
+
+volumes:
+  state:

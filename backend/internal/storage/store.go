@@ -27,12 +27,13 @@ type Config struct {
 }
 
 type Store struct {
-	planner        NotificationPlanner
-	state, history *sql.DB
-	maxBufferBytes int64
-	stateDir       string
-	retention      Retention
-	annotations    AnnotationPolicy
+	companionSource string
+	planner         NotificationPlanner
+	state, history  *sql.DB
+	maxBufferBytes  int64
+	stateDir        string
+	retention       Retention
+	annotations     AnnotationPolicy
 }
 
 type Input struct {
@@ -113,6 +114,9 @@ func (s *Store) Apply(ctx context.Context, batch []Input) error {
 	return transaction(ctx, s.state, func(q *db.Queries) error {
 		var at time.Time
 		for i, in := range batch {
+			if s.companionSource != "" && in.SourceID == s.companionSource {
+				return errors.New("reserved companion source")
+			}
 			if err := s.applyOne(ctx, q, in); err != nil {
 				return fmt.Errorf("observation %d: %w", i, err)
 			}

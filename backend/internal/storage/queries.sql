@@ -1,6 +1,61 @@
 -- name: State :one
 SELECT snapshot FROM alert_state WHERE fingerprint = $1;
 
+-- name: EventDigest :one
+SELECT digest FROM event_receipts WHERE source_id = $1 AND event_type = $2 AND external_id = $3;
+
+-- name: SaveEventReceipt :exec
+INSERT INTO event_receipts (source_id, event_type, external_id, digest, occurred_ns)
+VALUES ($1, $2, $3, $4, $5);
+
+-- name: TouchEventSource :exec
+INSERT INTO event_sources (source_id, seen_ns, event_ns) VALUES ($1, $2, $3)
+ON CONFLICT (source_id) DO UPDATE SET
+    seen_ns = CASE WHEN excluded.seen_ns > event_sources.seen_ns THEN excluded.seen_ns ELSE event_sources.seen_ns END,
+    event_ns = CASE WHEN event_sources.event_ns IS NULL OR excluded.event_ns > event_sources.event_ns THEN excluded.event_ns ELSE event_sources.event_ns END;
+
+-- name: AddEvent :execrows
+INSERT INTO event_log (seq, source_id, event_type, external_id, occurred_ns, observed_ns, weight, labels)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (source_id, event_type, external_id) DO NOTHING;
+
+-- name: EventDay :one
+SELECT * FROM event_daily WHERE day_utc = $1 AND source_id = $2 AND event_type = $3;
+
+-- name: SaveEventDay :exec
+INSERT INTO event_daily (day_utc, source_id, event_type, total, weight, distinct_count, capped, hashes)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (day_utc, source_id, event_type) DO UPDATE SET total = excluded.total,
+weight = excluded.weight, distinct_count = excluded.distinct_count, capped = excluded.capped, hashes = excluded.hashes;
+
+-- name: EventSources :many
+SELECT * FROM event_sources WHERE source_id = $1 OR $1 = '' ORDER BY source_id LIMIT 201;
+
+-- name: EventRows :many
+SELECT * FROM event_log WHERE occurred_ns >= $1 AND occurred_ns < $2
+AND (source_id = $3 OR $3 = '') AND (event_type = $4 OR $4 = '') AND seq < $5
+ORDER BY seq DESC LIMIT $6;
+
+-- name: EventDays :many
+SELECT day_utc, source_id, event_type, total, weight, distinct_count, capped FROM event_daily
+WHERE day_utc >= $1 AND day_utc < $2 AND (source_id = $3 OR $3 = '') AND (event_type = $4 OR $4 = '')
+ORDER BY day_utc DESC, source_id, event_type LIMIT 501;
+
+-- name: PruneEventReceipts :execrows
+DELETE FROM event_receipts WHERE (source_id,event_type,external_id) IN (
+    SELECT r.source_id,r.event_type,r.external_id FROM event_receipts r WHERE r.occurred_ns < $1 ORDER BY r.occurred_ns LIMIT $2
+);
+
+-- name: PruneEvents :execrows
+DELETE FROM event_log WHERE seq IN (
+    SELECT e.seq FROM event_log e WHERE e.occurred_ns < $1 ORDER BY e.occurred_ns LIMIT $2
+);
+
+-- name: PruneEventDays :execrows
+DELETE FROM event_daily WHERE (day_utc,source_id,event_type) IN (
+    SELECT d.day_utc,d.source_id,d.event_type FROM event_daily d WHERE d.day_utc < $1 ORDER BY d.day_utc LIMIT $2
+);
+
 -- name: SaveState :exec
 INSERT INTO alert_state (fingerprint, deadline_ns, snapshot) VALUES ($1, $2, $3)
 ON CONFLICT (fingerprint) DO UPDATE SET deadline_ns = excluded.deadline_ns, snapshot = excluded.snapshot;
@@ -103,6 +158,13 @@ DELETE FROM incident_decisions WHERE seq IN (
     ORDER BY h.updated_ns, h.seq, d.seq LIMIT $2
 );
 
+-- name: AdapterCheckpoint :one
+SELECT snapshot FROM adapter_checkpoints WHERE adapter = $1;
+
+-- name: SaveAdapterCheckpoint :exec
+INSERT INTO adapter_checkpoints (adapter, snapshot) VALUES ($1, $2)
+ON CONFLICT (adapter) DO UPDATE SET snapshot = excluded.snapshot;
+
 -- name: RoutingCheckpoint :one
 SELECT snapshot, next_ns, suppression_ns FROM notification_checkpoint WHERE singleton = 1;
 
@@ -117,7 +179,7 @@ INSERT INTO notification_checkpoint (singleton, snapshot, next_ns, suppression_n
 ON CONFLICT (singleton) DO UPDATE SET snapshot = excluded.snapshot, next_ns = excluded.next_ns, suppression_ns = excluded.suppression_ns;
 
 -- name: RoutingAlerts :many
-SELECT snapshot FROM alert_state WHERE deadline_ns > $1 ORDER BY fingerprint LIMIT 10001;
+SELECT snapshot FROM alert_state WHERE deadline_ns > $1 AND deadline_ns < 9223372036854775807 ORDER BY fingerprint LIMIT 10001;
 
 -- name: RoutingIncidents :many
 SELECT seq, snapshot FROM incident_decisions WHERE is_latest AND state <> 'resolved' ORDER BY seq LIMIT 10001;

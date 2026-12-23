@@ -19,9 +19,10 @@ const (
 )
 
 type Config struct {
-	APIVersion string `yaml:"apiVersion"`
-	Kind       string `yaml:"kind"`
-	Server     struct {
+	EventStaleAfter time.Duration `yaml:"event_stale_after"`
+	APIVersion      string        `yaml:"apiVersion"`
+	Kind            string        `yaml:"kind"`
+	Server          struct {
 		Listen         string `yaml:"listen"`
 		InternalListen string `yaml:"internal_listen"`
 	} `yaml:"server"`
@@ -31,6 +32,28 @@ type Config struct {
 	Retention     Retention      `yaml:"retention"`
 	Incidents     *Incidents     `yaml:"incidents"`
 	Notifications *Notifications `yaml:"notifications"`
+	Companion     *Companion     `yaml:"companion"`
+	Gateway       *Gateway       `yaml:"gateway"`
+}
+
+type Gateway struct {
+	URL       string        `yaml:"url"`
+	TokenFile string        `yaml:"token_file"`
+	Sources   []string      `yaml:"sources"`
+	Alerts    bool          `yaml:"alerts"`
+	Incidents bool          `yaml:"incidents"`
+	Interval  time.Duration `yaml:"interval"`
+	Lease     time.Duration `yaml:"lease"`
+}
+
+type Companion struct {
+	URL       string        `yaml:"url"`
+	TokenFile string        `yaml:"token_file"`
+	SourceID  string        `yaml:"source_id"`
+	Interval  time.Duration `yaml:"interval"`
+	Webhook   bool          `yaml:"webhook"`
+	Misses    int           `yaml:"missing_snapshots"`
+	Grace     time.Duration `yaml:"missing_grace"`
 }
 
 type Notifications struct {
@@ -135,6 +158,12 @@ func parse(data []byte) (Config, error) {
 			return Config{}, errors.New("server.internal_listen must differ from server.listen")
 		}
 	}
+	if cfg.EventStaleAfter == 0 {
+		cfg.EventStaleAfter = 5 * time.Minute
+	}
+	if cfg.EventStaleAfter < time.Second || cfg.EventStaleAfter > 30*24*time.Hour || cfg.EventStaleAfter%time.Second != 0 {
+		return Config{}, errors.New("event_stale_after requires whole seconds from 1s to 720h")
+	}
 	if err := cfg.Storage.validate(); err != nil {
 		return Config{}, err
 	}
@@ -149,6 +178,58 @@ func parse(data []byte) (Config, error) {
 	}
 	if err := cfg.Auth.validate(); err != nil {
 		return Config{}, err
+	}
+	if c := cfg.Companion; c != nil {
+		if c.SourceID == "" {
+			c.SourceID = "am-default"
+		}
+		if !sourceIDPattern.MatchString(c.SourceID) || !strings.HasPrefix(c.SourceID, "am-") || len(c.SourceID) == 3 {
+			return Config{}, errors.New("companion.source_id requires an am- prefix and a source name")
+		}
+		if c.URL == "" && !c.Webhook {
+			return Config{}, errors.New("companion requires url or webhook")
+		}
+		if c.Webhook && cfg.Auth.Default == nil && cfg.Auth.Ingest == nil && len(cfg.Sources) == 0 {
+			return Config{}, errors.New("companion.webhook requires an ingestion policy")
+		}
+		if c.URL == "" && (c.TokenFile != "" || c.Interval != 0 || c.Misses != 0 || c.Grace != 0) {
+			return Config{}, errors.New("companion polling settings require url")
+		}
+		if c.Interval == 0 {
+			c.Interval = 30 * time.Second
+		}
+		if c.Interval < time.Second || c.Interval > time.Hour {
+			return Config{}, errors.New("companion.interval must be 1s to 1h")
+		}
+		if c.Misses != 0 || c.Grace != 0 {
+			if c.Misses < 2 || c.Misses > 100 || c.Grace < c.Interval || c.Grace > 7*24*time.Hour {
+				return Config{}, errors.New("inferred recovery requires 2 to 100 missing_snapshots and missing_grace between interval and 7d")
+			}
+		}
+	}
+	if g := cfg.Gateway; g != nil {
+		if g.URL == "" || len(g.Sources) == 0 || (!g.Alerts && !g.Incidents) || cfg.Notifications == nil {
+			return Config{}, errors.New("gateway requires url, sources, notifications and alerts or incidents")
+		}
+		if g.Incidents && cfg.Incidents == nil {
+			return Config{}, errors.New("gateway.incidents requires incident tracking")
+		}
+		unique := map[string]bool{}
+		for _, source := range g.Sources {
+			if !sourceIDPattern.MatchString(source) || strings.HasPrefix(source, "am-") || unique[source] {
+				return Config{}, errors.New("gateway.sources requires unique direct source IDs outside am-")
+			}
+			unique[source] = true
+		}
+		if g.Interval == 0 {
+			g.Interval = 30 * time.Second
+		}
+		if g.Lease == 0 {
+			g.Lease = 4 * g.Interval
+		}
+		if g.Interval < time.Second || g.Interval > 10*time.Minute || g.Lease < 3*g.Interval || g.Lease > time.Hour {
+			return Config{}, errors.New("gateway requires interval 1s to 10m and lease between three intervals and 1h")
+		}
 	}
 	if n := cfg.Notifications; n != nil {
 		if n.PolicyFile == "" {
@@ -263,7 +344,7 @@ func checkNodes(node *yaml.Node, field string) error {
 		}
 	}
 	switch schemaField {
-	case "sources":
+	case "sources", "gateway.sources":
 		if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" {
 			return fmt.Errorf("%s must be a sequence", field)
 		}
@@ -274,12 +355,18 @@ func checkNodes(node *yaml.Node, field string) error {
 		if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" {
 			return fmt.Errorf("%s must be a sequence", field)
 		}
-	case "notifications", "incidents", "storage", "storage.state", "storage.history", "sources[]", "retention",
+	case "companion.webhook", "gateway.alerts", "gateway.incidents":
+		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!bool" {
+			return fmt.Errorf("%s must be a boolean", field)
+		}
+	case "gateway", "companion", "notifications", "incidents", "storage", "storage.state", "storage.history", "sources[]", "retention",
 		"auth", "auth.default", "auth.ingest", "auth.api", "auth.ui", "auth.metrics", "auth.probes", "auth.silences":
 		if node.Kind != yaml.MappingNode || node.ShortTag() != "!!map" {
 			return fmt.Errorf("%s must be a mapping", field)
 		}
-	case "notifications.suppression_file", "notifications.policy_file", "notifications.mode", "notifications.receivers_file", "notifications.external_url", "notifications.min_interval", "incidents.policy_file", "incidents.wait", "incidents.stable_for", "incidents.flap_window",
+	case "event_stale_after", "notifications.suppression_file", "notifications.policy_file", "notifications.mode", "notifications.receivers_file", "notifications.external_url", "notifications.min_interval", "incidents.policy_file", "incidents.wait", "incidents.stable_for", "incidents.flap_window",
+		"companion.url", "companion.token_file", "companion.source_id", "companion.interval", "companion.missing_grace",
+		"gateway.url", "gateway.token_file", "gateway.sources[]", "gateway.interval", "gateway.lease",
 		"storage.state.driver", "storage.state.path", "storage.state.dsn_file",
 		"storage.history.driver", "storage.history.path", "storage.history.dsn_file",
 		"sources[].id", "sources[].token_file", "server.internal_listen", "type", "users_file", "source_id":
@@ -292,7 +379,7 @@ func checkNodes(node *yaml.Node, field string) error {
 			return fmt.Errorf("%s must be a string", field)
 		}
 	case "incidents.min_members", "incidents.flap_transitions", "storage.max_buffer_bytes", "retention.occurrence_days", "retention.journal_days",
-		"retention.annotation_sample_percent":
+		"companion.missing_snapshots", "retention.annotation_sample_percent":
 		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" {
 			return fmt.Errorf("%s must be an integer", field)
 		}

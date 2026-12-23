@@ -1,0 +1,13 @@
+route:
+  receiver: demo
+  group_by: [alertname]
+  group_wait: 1s
+  group_interval: 1s
+  repeat_interval: 1h
+receivers:
+  - name: demo
+    webhook_configs:
+      - url: http://alertforge:9093/api/v2/alertmanager/webhook
+        send_resolved: true
+      - url: http://receiver:8080/notify
+        send_resolved: true

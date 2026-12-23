@@ -214,7 +214,7 @@ boundaries, restart and overlapping suppressions have deterministic tests.
 
 ### Stage 16 — Companion
 
-Implement grouped webhook ingestion and API v2 reconciliation, including
+[Companion](companion.md) supports grouped webhook ingestion and API v2 reconciliation, including
 truncation, silences, HA duplicates and missing observations.
 
 **Acceptance:** incomplete snapshots never trigger mass resolution. Mixed
@@ -222,7 +222,7 @@ groups preserve per-alert state. Inferred endings carry distinct evidence.
 
 ### Stage 17 — Gateway and publishing
 
-Add state publication to Alertmanager, lease renewal, synthetic incident
+[Gateway](gateway.md) provides state publication to Alertmanager, lease renewal, synthetic incident
 identities and explicit loop prevention.
 
 **Acceptance:** verify against a real Alertmanager with a local receiver.
@@ -233,8 +233,8 @@ Document fallback routing before enabling any production path.
 
 ### Stage 18 — Discrete events and analytics
 
-Add weighted events with stable external IDs, generic ingestion, source
-freshness, bounded distinct counts and daily summaries.
+[Events](events.md) supports weighted records with stable external IDs,
+generic ingestion, source freshness, bounded distinct counts and daily summaries.
 
 **Acceptance:** repeated and out-of-order events preserve totals. Source
 silence during an outage cannot be mistaken for recovery.

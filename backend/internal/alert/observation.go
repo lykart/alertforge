@@ -7,6 +7,9 @@ import (
 
 const DefaultResolveTimeout = 5 * time.Minute
 
+// OpenEnded represents an observation without a locally expiring lease.
+func OpenEnded() time.Time { return time.Unix(0, 1<<63-1).UTC() }
+
 // Observation separates a firing lease from an explicit resolution.
 type Observation struct {
 	Fingerprint Fingerprint

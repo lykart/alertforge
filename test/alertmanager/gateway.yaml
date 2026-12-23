@@ -1,0 +1,29 @@
+apiVersion: alertforge.io/v1alpha1
+kind: Configuration
+server:
+  listen: ":9093"
+storage:
+  state:
+    driver: sqlite
+    path: /data/alertforge.db
+auth:
+  default: {type: none}
+  silences: {type: none}
+companion:
+  url: http://alertmanager:9093
+  source_id: am-demo
+  interval: 2s
+  webhook: true
+incidents:
+  policy_file: /correlation.yaml
+  min_members: 2
+notifications:
+  mode: shadow
+  policy_file: /routes.yaml
+gateway:
+  url: http://alertmanager:9093
+  sources: [anonymous]
+  alerts: true
+  incidents: true
+  interval: 2s
+  lease: 12s

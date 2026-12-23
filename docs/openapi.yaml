@@ -18,6 +18,123 @@ security:
   - bearerAuth: []
   - {}
 paths:
+  /api/v1/events:
+    post:
+      operationId: ingestEvents
+      description: Atomic event batch on the ingestion listener. Source comes from auth.ingest.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                heartbeat: {type: boolean}
+                events:
+                  type: array
+                  maxItems: 1000
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [id, type, occurredAt]
+                    properties:
+                      id: {type: string, minLength: 1, maxLength: 256}
+                      type: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$'}
+                      occurredAt: {type: string, format: date-time}
+                      weight: {type: integer, minimum: 1, maximum: 1000000000, default: 1}
+                      distinctKey: {type: string, maxLength: 256}
+                      labels: {type: object, maxProperties: 32, additionalProperties: {type: string}}
+              anyOf:
+                - required: [heartbeat]
+                  properties: {heartbeat: {const: true}}
+                - required: [events]
+                  properties: {events: {minItems: 1}}
+      responses:
+        '200':
+          description: Committed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted, duplicates]
+                properties:
+                  accepted: {type: integer}
+                  duplicates: {type: integer}
+        '400': {description: Invalid batch}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: Identity conflict}
+        '413': {description: Limit exceeded}
+        '415': {description: Expected JSON}
+        '503': {description: Storage unavailable or buffer full}
+    get:
+      operationId: listEvents
+      parameters:
+        - {in: query, name: source, schema: {type: string}}
+        - {in: query, name: type, schema: {type: string}}
+        - {in: query, name: from, schema: {type: string, format: date}}
+        - {in: query, name: to, schema: {type: string, format: date}}
+        - {in: query, name: before, schema: {type: integer, minimum: 1}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Event records, UTC daily summaries and independent source freshness
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EventReport'}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: Read unavailable}
+  /api/v1/gateway:
+    get:
+      operationId: gatewayStatus
+      responses:
+        '200':
+          description: Gateway publication counters since process start
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, ticks, failures, firing, resolved]
+                properties:
+                  enabled: {type: boolean}
+                  ticks: {type: integer}
+                  failures: {type: integer}
+                  firing: {type: integer}
+                  resolved: {type: integer}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v2/alertmanager/webhook:
+    post:
+      operationId: companionWebhook
+      description: Alertmanager v4 grouped notifications on the ingestion listener. Requires companion.webhook and auth.ingest.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, groupKey, truncatedAlerts, receiver, status, alerts, groupLabels, commonLabels, commonAnnotations, externalURL]
+              properties:
+                version: {type: string, const: '4'}
+                groupKey: {type: string}
+                truncatedAlerts: {type: integer, minimum: 0}
+                alerts: {type: array, minItems: 1, maxItems: 1000, items: {type: object}}
+      responses:
+        '204': {description: Committed}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Wrong source}
+        '503': {description: State unavailable}
+  /api/v1/companion:
+    get:
+      operationId: companionStatus
+      responses:
+        '200':
+          description: Passive Alertmanager observation and reconciliation state
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Companion'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
   /api/v1/suppression:
     get:
       operationId: suppressionState
@@ -664,6 +781,106 @@ components:
           schema:
             type: string
   schemas:
+    EventReport:
+      type: object
+      required: [data, daily, sources, dailyTruncated, sourcesTruncated, staleAfterSeconds, history]
+      properties:
+        next: {type: integer}
+        dailyTruncated: {type: boolean}
+        sourcesTruncated: {type: boolean}
+        staleAfterSeconds: {type: integer}
+        history:
+          type: object
+          required: [available, pendingBytes, dropped]
+          properties:
+            available: {type: boolean}
+            pendingBytes: {type: integer}
+            dropped: {type: integer}
+        data:
+          type: array
+          items:
+            type: object
+            required: [sequence, sourceId, id, type, occurredAt, observedAt, weight]
+            properties:
+              sequence: {type: integer}
+              sourceId: {type: string}
+              id: {type: string}
+              type: {type: string}
+              occurredAt: {type: string, format: date-time}
+              observedAt: {type: string, format: date-time}
+              weight: {type: integer}
+              labels: {type: object, additionalProperties: {type: string}}
+        daily:
+          type: array
+          items:
+            type: object
+            required: [day, sourceId, type, count, weight, distinct, capped]
+            properties:
+              day: {type: string, format: date}
+              sourceId: {type: string}
+              type: {type: string}
+              count: {type: integer}
+              weight: {type: integer}
+              distinct: {type: integer}
+              capped: {type: boolean}
+        sources:
+          type: array
+          items:
+            type: object
+            required: [sourceId, lastSeenAt, status]
+            properties:
+              sourceId: {type: string}
+              lastSeenAt: {type: string, format: date-time}
+              lastEventAt: {type: string, format: date-time}
+              status: {type: string, enum: [fresh, stale]}
+    Companion:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: {type: boolean}
+        sourceId: {type: string}
+        lastSuccess: {type: string, format: date-time}
+        lastWebhook: {type: string, format: date-time}
+        lastFailure: {type: string, format: date-time}
+        ignored: {type: integer}
+        truncated: {type: integer}
+        inferred: {type: integer}
+        failures: {type: integer}
+        alerts:
+          type: array
+          items:
+            type: object
+            required: [id, state, missing]
+            properties:
+              id: {type: string}
+              state: {type: string}
+              missing: {type: integer}
+              missingSince: {type: string, format: date-time}
+              silencedBy: {type: [array, 'null'], items: {type: string}}
+              inhibitedBy: {type: [array, 'null'], items: {type: string}}
+              mutedBy: {type: [array, 'null'], items: {type: string}}
+        silences:
+          type: array
+          items:
+            type: object
+            required: [id, status, comment, createdBy, startsAt, endsAt, matchers]
+            properties:
+              id: {type: string}
+              status: {type: string}
+              comment: {type: string}
+              createdBy: {type: string}
+              startsAt: {type: string, format: date-time}
+              endsAt: {type: string, format: date-time}
+              matchers:
+                type: array
+                items:
+                  type: object
+                  required: [name, value, isRegex, isEqual]
+                  properties:
+                    name: {type: string}
+                    value: {type: string}
+                    isRegex: {type: boolean}
+                    isEqual: {type: boolean}
     SilenceInput:
       type: object
       required: [matchers, startsAt, endsAt, comment]
@@ -1068,7 +1285,7 @@ components:
           format: int64
         kind:
           type: string
-          enum: [opened, updated, closed, restored, corrected, expired, superseded]
+          enum: [opened, updated, closed, restored, corrected, expired, superseded, inferred_end]
         observedAt:
           type: string
           format: date-time

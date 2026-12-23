@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lykart/alertforge/internal/alert"
+	"github.com/lykart/alertforge/internal/event"
 	"github.com/lykart/alertforge/internal/storage/db"
 )
 
@@ -113,6 +114,16 @@ func TestHistoryRecovery(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	first := splitInput()
+	at := first.Observation.ObservedAt
+	batch := event.Batch{Events: []event.Input{{ID: "a", Type: "reject", OccurredAt: at, Weight: 570, DistinctKey: "node"}}}
+	if _, err := s.ApplyEvents(ctx, first.SourceID, batch, at); err != nil {
+		t.Fatal(err)
+	}
+	filter := event.Filter{SourceID: first.SourceID, From: at.Truncate(24 * time.Hour), To: at.Truncate(24 * time.Hour).Add(24 * time.Hour), Limit: 10}
+	view, err := s.Events(ctx, filter, at.Add(time.Minute), time.Minute)
+	if err != nil || view.History.Available || view.History.PendingBytes == 0 || len(view.Sources) != 1 || view.Sources[0].Status != "stale" {
+		t.Fatal(view, err)
+	}
 	second := first
 	second.Observation.StartsAt = first.Observation.StartsAt.Add(time.Minute)
 	second.Observation.ObservedAt = second.Observation.StartsAt
@@ -160,12 +171,16 @@ func TestHistoryRecovery(t *testing.T) {
 	if _, err := recovered.state.ExecContext(ctx, "DROP TRIGGER fail_ack"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []int{4, 0} {
+	for _, want := range []int{5, 0} {
 		if n, err := recovered.Export(ctx, 10); err != nil || n != want {
 			t.Fatalf("export: got %d, want %d, error %T", n, want, err)
 		}
 	}
 	entries, err := recovered.Timeline(ctx, old.ID, 0, 10)
+	view, readErr := recovered.Events(ctx, filter, at, time.Minute)
+	if readErr != nil || len(view.Data) != 1 || len(view.Daily) != 1 || view.Daily[0].Weight != 570 || view.Daily[0].Distinct != 1 {
+		t.Fatal(view, readErr)
+	}
 	if err != nil || len(entries) != 3 || entries[2].Kind != "corrected" || entries[2].Record.Occurrence.EndsAt != late.Observation.EndsAt {
 		t.Fatalf("unexpected timeline after retry: %+v, error %T", entries, err)
 	}

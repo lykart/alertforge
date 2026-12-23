@@ -91,12 +91,21 @@ func newServer(h http.Handler) *http.Server {
 	}
 }
 
-func Serve(ctx context.Context, address, internal, version string, store backend, policies auth.Policies) error {
+type serverStore interface {
+	backend
+	eventStore
+}
+
+func Serve(ctx context.Context, address, internal, version string, store serverStore, policies auth.Policies, adapters Adapters) error {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
 	}
-	services := handler(ctx, version, store, policies)
+	services, public := adapters.routes(handler(ctx, version, store, policies), publicHandler(store, policies, version), policies)
+	writes, reads := http.NewServeMux(), http.NewServeMux()
+	writes.Handle("/", services)
+	reads.Handle("/", public)
+	registerEvents(writes, reads, store, policies, adapters.EventStaleAfter)
 	listeners := []net.Listener{listener}
 	if internal != "" {
 		second, err := net.Listen("tcp", internal)
@@ -105,12 +114,13 @@ func Serve(ctx context.Context, address, internal, version string, store backend
 		}
 		listeners = append(listeners, second)
 	}
-	return serveListeners(ctx, version, services, publicHandler(store, policies, version), listeners)
+	return serveListeners(ctx, version, writes, reads, listeners)
 }
 
 func serveListeners(ctx context.Context, version string, services, public http.Handler, listeners []net.Listener) error {
 	if len(listeners) == 1 {
 		mux := http.NewServeMux()
+		mux.Handle("POST /api/v1/events", services)
 		mux.Handle("/api/v1/", public)
 		mux.Handle("/ui/", public)
 		mux.Handle("/", services)

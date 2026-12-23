@@ -29,7 +29,7 @@ func (r *Retention) defaults() error {
 	return nil
 }
 
-// Prune counts incident decisions and journal rows, including terminal snapshots.
+// Prune uses one row budget across State and History.
 func (s *Store) Prune(ctx context.Context, now time.Time, limit int) (int, error) {
 	journal := now.UTC().AddDate(0, 0, -s.retention.JournalDays)
 	period := now.UTC().AddDate(0, 0, -s.retention.OccurrenceDays)
@@ -86,10 +86,36 @@ func (s *Store) Prune(ctx context.Context, now time.Time, limit int) (int, error
 			}
 		}
 		count += len(ids)
-		return nil
+		if count == limit {
+			return nil
+		}
+		cutoff := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -729)
+		n, err = q.PruneEvents(ctx, db.PruneEventsParams{OccurredNs: cutoff.UnixNano(), Limit: int32(limit - count)})
+		if err != nil {
+			return err
+		}
+		count += int(n)
+		if count == limit {
+			return nil
+		}
+		n, err = q.PruneEventDays(ctx, db.PruneEventDaysParams{DayUtc: cutoff.Format(time.DateOnly), Limit: int32(limit - count)})
+		count += int(n)
+		return err
 	})
 	if err != nil {
 		return committed, err
+	}
+	if count < limit {
+		committed = count
+		err = transaction(ctx, s.state, func(q *db.Queries) error {
+			cutoff := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -729)
+			n, err := q.PruneEventReceipts(ctx, db.PruneEventReceiptsParams{OccurredNs: cutoff.UnixNano(), Limit: int32(limit - count)})
+			count += int(n)
+			return err
+		})
+		if err != nil {
+			return committed, err
+		}
 	}
 	return count, nil
 }

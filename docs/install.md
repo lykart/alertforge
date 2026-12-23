@@ -96,8 +96,8 @@ UID and the data directory must be writable by it.
 
 ## Storage, upgrades and rollback
 
-Current source builds require schema 5 for audited silences even
-when notifications are disabled. Back up incident, routing and suppression policies
+Current source builds require schema 7 for discrete events even
+when no events are submitted. Back up incident, routing and suppression policies
 alongside the server configuration.
 
 SQLite migrates on `serve`. For PostgreSQL 17+ see the [shared](../configs/postgres.yaml)

@@ -6,6 +6,8 @@ at startup. Use `mode: shadow` (default) to record scheduled decisions
 or `mode: test` to exercise the dispatcher against a local sink.
 `delivered` in test mode means local acceptance only. A routing trace never adds jobs.
 All three modes honor [silences, inhibition and schedules](suppression.md).
+The optional [Gateway](gateway.md) is independent: configuring it enables
+real publication to Alertmanager even if native jobs are shadow-only.
 
 ## Live delivery
 
