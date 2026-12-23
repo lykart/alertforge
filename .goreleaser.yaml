@@ -3,6 +3,7 @@ project_name: alertforge
 builds:
   - main: ./cmd/alertforge
     binary: alertforge
+    flags: [-trimpath]
     env: [CGO_ENABLED=0]
     goos: [linux, darwin]
     goarch: [amd64, arm64]
@@ -17,5 +18,16 @@ archives:
       - LICENSE
       - README.md
       - alertforge.yaml
+      - CHANGELOG.md
+      - CONTRIBUTING.md
+      - docs/openapi.yaml
+      - docs/install.md
+      - docs/backup.md
+      - docs/performance.md
+      - docs/roadmap.md
+      - docs/adr/*.md
+      - configs/container.yaml
+      - configs/hybrid.yaml
+      - configs/postgres.yaml
 checksum:
   name_template: checksums.txt

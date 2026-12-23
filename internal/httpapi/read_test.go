@@ -1,0 +1,141 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/lykart/alertforge/internal/alert"
+	"github.com/lykart/alertforge/internal/auth"
+	"github.com/lykart/alertforge/internal/config"
+	"github.com/lykart/alertforge/internal/storage"
+)
+
+func readRequest(t *testing.T, h http.Handler, path string, want int) []byte {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/"+path, nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != want {
+		t.Fatalf("%s: got %d want %d: %s", path, w.Code, want, w.Body)
+	}
+	return w.Body.Bytes()
+}
+
+func openReader(t *testing.T, c storage.Config) (*storage.Store, http.Handler) {
+	t.Helper()
+	c.SQLitePath = filepath.Join(t.TempDir(), "state.db")
+	s, err := storage.Open(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	p, err := auth.LoadPolicies(config.Config{Auth: config.Auth{API: &config.Policy{Type: "none"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, readHandler(s, p.API)
+}
+
+func TestReadPages(t *testing.T) {
+	s, h := openReader(t, storage.Config{})
+	ctx := t.Context()
+	start := time.Date(2026, 1, 1, 0, 0, 0, 123, time.UTC)
+	in := storage.Input{SourceID: "east", Labels: map[string]string{"alertname": "Demo", "env": "test"}, Observation: alert.Observation{Status: alert.Firing, StartsAt: start, ObservedAt: start}}
+	next := in
+	next.Observation.StartsAt = start.Add(time.Minute)
+	next.Observation.ObservedAt = next.Observation.StartsAt
+	west := in
+	west.SourceID = "west"
+	if err := s.Apply(ctx, []storage.Input{in, next, west}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Expire(ctx, start.Add(time.Hour), 10); n != 2 || err != nil {
+		t.Fatalf("expire: %d %v", n, err)
+	}
+	const filtered = "alerts?source=east&label=env=test&label=alertname=Demo&from=2026-01-01T00:00:00.000000123Z&limit=1"
+	var first, second struct {
+		Data       []alertView
+		NextCursor string
+		History    historyView
+	}
+	decode := func(path string, dst any) {
+		t.Helper()
+		if err := json.Unmarshal(readRequest(t, h, path, 200), dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	decode(filtered, &first)
+	if !first.History.Available || len(first.Data) != 1 || first.Data[0].Status != alert.Expired || first.NextCursor == "" {
+		t.Fatalf("first: %+v", first)
+	}
+	decode(filtered+"&cursor="+first.NextCursor, &second)
+	if len(second.Data) != 1 || second.Data[0].Status != alert.Superseded || second.NextCursor != "" || second.Data[0].SourceID != "east" {
+		t.Fatalf("second: %+v", second)
+	}
+	detail := "alerts/" + second.Data[0].ID
+	var single struct{ Data alertView }
+	decode(detail, &single)
+	if single.Data.ID != second.Data[0].ID || !single.Data.EndsAt.Equal(next.Observation.StartsAt) || len(single.Data.Fingerprint) != 64 {
+		t.Fatalf("detail: %+v", single)
+	}
+	var changes struct {
+		Data       []changeView
+		NextCursor string
+	}
+	decode(detail+"/timeline?limit=1", &changes)
+	if len(changes.Data) != 1 || changes.Data[0].Kind != "opened" || changes.NextCursor == "" {
+		t.Fatalf("timeline: %+v", changes)
+	}
+	decode(detail+"/timeline?cursor="+changes.NextCursor, &changes)
+	if len(changes.Data) != 1 || changes.Data[0].Kind != "superseded" {
+		t.Fatalf("timeline continuation: %+v", changes)
+	}
+	var sources struct {
+		Data       []sourceView
+		NextCursor string
+	}
+	decode("sources?limit=1", &sources)
+	if len(sources.Data) != 1 || sources.Data[0].ID != "east" || sources.NextCursor == "" {
+		t.Fatalf("sources: %+v", sources)
+	}
+	decode("sources?cursor="+sources.NextCursor, &sources)
+	if len(sources.Data) != 1 || sources.Data[0].ID != "west" {
+		t.Fatalf("sources continuation: %+v", sources)
+	}
+	for _, bad := range []string{"alerts?cursor=" + first.NextCursor, "sources?cursor=" + first.NextCursor, "alerts?limit=21", "alerts?status=open", "alerts?label=a=b&label=a=c", "alerts?from=bad", "alerts?limit=1&limit=2", "alerts/not-id", detail + "?limit=1", "sources?unknown=1", detail + "/timeline?cursor=!"} {
+		readRequest(t, h, bad, 400)
+	}
+	for _, suffix := range []string{"", "/timeline"} {
+		readRequest(t, h, "alerts/00000000-0000-0000-0000-000000000000"+suffix, 404)
+	}
+	readRequest(t, readHandler(s, nil), "alerts", 404)
+	readRequest(t, readHandler(s, testSources(t)), "alerts", 401)
+}
+
+func TestReadDuringHistoryOutage(t *testing.T) {
+	s, h := openReader(t, storage.Config{PostgresDSN: "host='" + filepath.Join(t.TempDir(), "missing") + "' user=test sslmode=disable", MaxBufferBytes: 1})
+	start := time.Now().UTC()
+	in := storage.Input{SourceID: "demo", Labels: map[string]string{"a": "b"}, Observation: alert.Observation{Status: alert.Firing, StartsAt: start, ObservedAt: start}}
+	if err := s.Apply(t.Context(), []storage.Input{in}); err != nil {
+		t.Fatal(err)
+	}
+	for path, code := range map[string]int{"alerts": 503, "sources": 200} {
+		var page struct {
+			Data    []sourceView
+			History historyView
+		}
+		if err := json.Unmarshal(readRequest(t, h, path, code), &page); err != nil {
+			t.Fatal(err)
+		}
+		if page.History.Available || page.History.Dropped != 1 || !page.History.FirstGapAt.Equal(start) {
+			t.Fatalf("history: %+v", page.History)
+		}
+		if path == "sources" && (len(page.Data) != 1 || page.Data[0].Active != 1) {
+			t.Fatalf("sources: %+v", page.Data)
+		}
+	}
+}

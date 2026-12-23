@@ -1,0 +1,103 @@
+package storage
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/lykart/alertforge/internal/storage/db"
+)
+
+func (s *Store) Run(ctx context.Context) {
+	var workers sync.WaitGroup
+	workers.Go(func() { s.runRetention(ctx) })
+	workers.Go(func() {
+		runBatches(ctx, "expiry", func(ctx context.Context, limit int) (int, error) {
+			return s.Expire(ctx, time.Now(), limit)
+		})
+	})
+	if s.state != s.history {
+		workers.Go(func() { runBatches(ctx, "history export", s.Export) })
+	}
+	workers.Wait()
+}
+
+func runBatches(ctx context.Context, name string, work func(context.Context, int) (int, error)) {
+	const maxWork = 100
+	batch := maxWork
+	delay := time.Second
+	for ctx.Err() == nil {
+		attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
+		n, err := work(attempt, batch)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			slog.Warn("storage worker failed", "worker", name, "batch", batch, "retry_in", delay)
+			batch = max(1, batch/2)
+		} else {
+			delay = time.Second
+			if n == batch {
+				continue
+			}
+			batch = maxWork
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		if err != nil {
+			delay = min(2*delay, time.Minute)
+		}
+	}
+}
+
+func (s *Store) Collector() prometheus.Collector {
+	return &storageMetrics{
+		store:   s,
+		up:      prometheus.NewDesc("alertforge_history_up", "Whether the history schema is accessible.", nil, nil),
+		pending: prometheus.NewDesc("alertforge_history_pending_bytes", "Queued history payload bytes.", nil, nil),
+		dropped: prometheus.NewDesc("alertforge_history_dropped_total", "History records dropped due to buffer limits.", nil, nil),
+		size:    prometheus.NewDesc("alertforge_storage_database_size_bytes", "Allocated database size in bytes.", []string{"role"}, nil),
+		lag:     prometheus.NewDesc("alertforge_history_export_lag_seconds", "Age of the head of the history outbox, or zero when empty.", nil, nil),
+	}
+}
+
+type storageMetrics struct {
+	store                           *Store
+	up, pending, dropped, size, lag *prometheus.Desc
+}
+
+func (m *storageMetrics) Describe(ch chan<- *prometheus.Desc) {
+	ch <- m.up
+	ch <- m.pending
+	ch <- m.dropped
+	ch <- m.size
+	ch <- m.lag
+}
+
+func (m *storageMetrics) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if stats, err := db.New(m.store.state).Buffer(ctx); err == nil {
+		ch <- prometheus.MustNewConstMetric(m.pending, prometheus.GaugeValue, float64(stats.PendingBytes))
+		ch <- prometheus.MustNewConstMetric(m.dropped, prometheus.CounterValue, float64(stats.Dropped))
+	}
+	if lag, ok := outboxLag(ctx, m.store.state, time.Now()); ok {
+		ch <- prometheus.MustNewConstMetric(m.lag, prometheus.GaugeValue, lag)
+	}
+	m.collectDatabaseSize(ctx, ch, m.store.state, "state")
+	var up float64
+	if checkSchema(ctx, m.store.history) == nil {
+		up = 1
+	}
+	ch <- prometheus.MustNewConstMetric(m.up, prometheus.GaugeValue, up)
+	if m.store.history != m.store.state {
+		m.collectDatabaseSize(ctx, ch, m.store.history, "history")
+	}
+}

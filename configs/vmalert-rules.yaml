@@ -1,0 +1,6 @@
+groups:
+  - name: alertforge-demo
+    interval: 5s
+    rules:
+      - alert: AlertForgeDemo
+        expr: vector(1)

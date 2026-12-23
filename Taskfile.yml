@@ -18,6 +18,14 @@ tasks:
     cmds:
       - go run ./cmd/alertforge validate --config alertforge.yaml
       - go run ./cmd/alertforge validate --config configs/container.yaml
+      - go run ./cmd/alertforge validate --config configs/postgres.yaml
+      - go run ./cmd/alertforge validate --config configs/hybrid.yaml
+      - go run ./cmd/alertforge validate --config configs/monitoring.yaml
+
+  generate:
+    desc: Regenerate the shared SQL bindings with sqlc v1.31.1
+    cmds:
+      - sqlc generate
 
   serve:
     desc: Run the HTTP server from Go source
@@ -55,10 +63,80 @@ tasks:
     cmds:
       - docker compose build
 
+  restore-test:
+    desc: Restore isolated SQLite, PostgreSQL and hybrid backups
+    cmds:
+      - task: build
+      - python3 scripts/restore-test.py
+
+  measure:
+    desc: Measure an isolated SQLite workload
+    cmds:
+      - task: build
+      - python3 scripts/measure.py
+
   up:
     desc: Build and start AlertForge with Docker Compose
     cmds:
       - docker compose up --build -d
+
+  up:postgres:
+    desc: Start with PostgreSQL state and history
+    cmds:
+      - task: start-db
+        vars: {PROFILE: postgres}
+
+  up:hybrid:
+    desc: Start with SQLite state and PostgreSQL history
+    cmds:
+      - task: start-db
+        vars: {PROFILE: hybrid}
+
+  up:monitoring:
+    desc: Start VMAlert, VictoriaMetrics and hybrid AlertForge
+    env:
+      COMPOSE_FILE: compose.yaml:compose.monitoring.yaml
+      COMPOSE_PROFILES: monitoring
+    cmds:
+      - |
+        mkdir -p -m 0700 data
+        for file in data/dev-token data/dev-reader-token; do
+          if [ ! -e "$file" ]; then
+            openssl rand -hex -out "$file" 32
+            chmod 0644 "$file"
+          fi
+        done
+      - docker compose up -d --wait postgres
+      - docker compose run --build --rm alertforge migrate
+      - docker compose up -d
+
+  start-db:
+    internal: true
+    env:
+      ALERTFORGE_PROFILE: '{{.PROFILE}}'
+    cmds:
+      - docker compose up -d --wait postgres
+      - docker compose build alertforge
+      - docker compose run --rm alertforge migrate
+      - docker compose up -d alertforge
+
+  e2e:
+    desc: Exercise real senders, restarts, storage pressure and history outages
+    cmds:
+      - docker build -t alertforge:e2e .
+      - python3 test/e2e/run.py
+
+  integration:
+    desc: Run storage contracts with a disposable PostgreSQL instance
+    env:
+      COMPOSE_PROJECT_NAME: alertforge-integration
+    cmds:
+      - defer: docker compose --profile test down
+      - docker compose up -d --wait postgres-test
+      - |
+        endpoint=$(docker compose port postgres-test 5432)
+        export ALERTFORGE_TEST_POSTGRES_DSN="postgres://alertforge@${endpoint}/alertforge_test?sslmode=disable"
+        go test -race -count=1 ./internal/storage
 
   logs:
     desc: Follow AlertForge logs
@@ -68,7 +146,16 @@ tasks:
   down:
     desc: Stop and remove the local Compose stack
     cmds:
-      - docker compose down
+      - docker compose -f compose.yaml -f compose.monitoring.yaml --profile monitoring down
+
+  release:local:
+    desc: Package a committed version locally without publishing
+    requires:
+      vars: [VERSION]
+    env:
+      RELEASE_VERSION: '{{.VERSION}}'
+    cmds:
+      - python3 scripts/package.py "$RELEASE_VERSION"
 
   snapshot:
     desc: Build release archives locally without publishing

@@ -1,0 +1,17 @@
+# Changelog
+
+## 0.1.0 — Passive Alert History
+
+- Accept direct Prometheus Alerts API v2 batches from Prometheus and VMAlert.
+- Track occurrences, renewals, explicit resolutions, expiry and supersession.
+- Read filtered history, timelines and observed sources through the v1 API.
+- Use SQLite, PostgreSQL 17+, or SQLite with asynchronous PostgreSQL history.
+- Set independent Basic, Bearer or anonymous policies and split HTTP listeners.
+- Configure retention, annotation redaction and sampling. Monitor the history
+  queue, export lag, data loss and database allocation.
+
+This is a single-instance, passive release. It does not send notifications,
+serve a web UI, consume grouped Alertmanager webhooks or implement routing.
+Keep existing notification destinations. The YAML schema is `v1alpha1`.
+PostgreSQL requires explicit migration to storage schema 2. See
+[installation and upgrades](docs/install.md).

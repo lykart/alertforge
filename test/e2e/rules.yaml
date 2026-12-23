@@ -1,0 +1,6 @@
+groups:
+  - name: synthetic
+    interval: 2s
+    rules:
+      - alert: SyntheticFiring
+        expr: vector(1)

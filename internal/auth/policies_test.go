@@ -1,0 +1,124 @@
+package auth
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/lykart/alertforge/internal/config"
+)
+
+func TestLoadPoliciesIndependentBearer(t *testing.T) {
+	policies, err := LoadPolicies(config.Config{Auth: config.Auth{
+		API: &config.Policy{Type: "bearer", Sources: []config.Source{
+			{ID: "reader", TokenFile: writeToken(t, "sample-reader")},
+		}},
+		Ingest: &config.Policy{Type: "bearer", Sources: []config.Source{
+			{ID: "sender", TokenFile: writeToken(t, "sample-sender")},
+		}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		token string
+		id    string
+		allow *Policy
+		deny  *Policy
+	}{
+		{"sample-reader", "reader", policies.API, policies.Ingest},
+		{"sample-sender", "sender", policies.Ingest, policies.API},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("Authorization", "Bearer "+tt.token)
+		if got, status := tt.allow.Authorize(r); status != 0 || got != (Principal{Subject: tt.id, SourceID: tt.id}) {
+			t.Fatalf("%s policy: got %+v and status %d", tt.id, got, status)
+		}
+		if _, status := tt.deny.Authorize(r); status != http.StatusUnauthorized {
+			t.Fatalf("%s accepted by the other policy: status %d", tt.id, status)
+		}
+	}
+}
+
+func TestLoadPoliciesRejectsSharedBearer(t *testing.T) {
+	const token = "sample-shared"
+	reader := &config.Policy{Type: "bearer", Sources: []config.Source{
+		{ID: "reader", TokenFile: writeToken(t, token+"\r\n")},
+	}}
+	sender := &config.Policy{Type: "bearer", Sources: []config.Source{
+		{ID: "other", TokenFile: writeToken(t, "sample-other")},
+		{ID: "sender", TokenFile: writeToken(t, token)},
+	}}
+	for name, cfg := range map[string]config.Config{
+		"both explicit":         {Auth: config.Auth{API: reader, Ingest: sender}},
+		"API inherits":          {Auth: config.Auth{Default: reader, Ingest: sender}},
+		"ingest inherits":       {Auth: config.Auth{API: reader, Default: sender}},
+		"same explicit policy":  {Auth: config.Auth{API: reader, Ingest: reader}},
+		"API and legacy":        {Auth: config.Auth{API: reader}, Sources: sender.Sources},
+		"inherited API, legacy": {Auth: config.Auth{Default: reader}, Sources: sender.Sources},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadPolicies(cfg)
+			if err == nil || !strings.Contains(err.Error(), "auth.api and effective auth.ingest") {
+				t.Fatalf("expected shared bearer token error, got %v", err)
+			}
+			if strings.Contains(err.Error(), token) {
+				t.Fatal("error disclosed token")
+			}
+		})
+	}
+
+	policies, err := LoadPolicies(config.Config{Auth: config.Auth{Default: reader}})
+	if err != nil || policies.API == nil || policies.API != policies.Ingest || policies.API != policies.Metrics {
+		t.Fatalf("expected shared default policy, got %+v, %v", policies, err)
+	}
+
+	policies, err = LoadPolicies(config.Config{Auth: config.Auth{
+		Default: reader,
+		API:     &config.Policy{Type: "none"},
+		Ingest:  sender,
+	}})
+	if err != nil || policies.API == nil {
+		t.Fatalf("ineffective API default should not cause a conflict: %+v, %v", policies, err)
+	}
+}
+
+func TestLoadPoliciesAPIAccess(t *testing.T) {
+	users := writeToken(t, "reader: "+testBasicHash(t, "sample-password")+"\n")
+	policies, err := LoadPolicies(config.Config{Auth: config.Auth{
+		Default: &config.Policy{Type: "none"},
+		API:     &config.Policy{Type: "basic", UsersFile: users},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	if _, status := policies.API.Authorize(r); status != http.StatusUnauthorized || policies.API.Challenge != `Basic realm="alertforge"` {
+		t.Fatalf("Basic API authorization status %d, challenge %q", status, policies.API.Challenge)
+	}
+	r.SetBasicAuth("reader", "sample-password")
+	if got, status := policies.API.Authorize(r); status != 0 || got.Subject != "reader" {
+		t.Fatalf("Basic API authorization: got %+v and status %d", got, status)
+	}
+
+	policies, err = LoadPolicies(config.Config{Auth: config.Auth{
+		Default: &config.Policy{Type: "basic", UsersFile: users},
+		API:     &config.Policy{Type: "none"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Del("Authorization")
+	if got, status := policies.API.Authorize(r); status != 0 || got.Subject != "" || policies.API.Challenge != "" {
+		t.Fatalf("anonymous API authorization: got %+v and status %d", got, status)
+	}
+	if _, status := policies.Ingest.Authorize(r); status != http.StatusUnauthorized {
+		t.Fatalf("API override changed default ingestion policy: status %d", status)
+	}
+
+	policies, err = LoadPolicies(config.Config{Auth: config.Auth{Ingest: &config.Policy{Type: "none"}}})
+	if err != nil || policies.API != nil {
+		t.Fatalf("API without explicit or default policy: got %+v, %v", policies, err)
+	}
+}

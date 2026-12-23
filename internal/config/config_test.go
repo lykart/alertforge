@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -11,6 +13,10 @@ func TestParse(t *testing.T) {
 	cfg, err := parse([]byte(valid))
 	if err != nil || cfg.Server.Listen != "[::1]:9093" {
 		t.Fatalf("IPv6 configuration: %+v, %v", cfg, err)
+	}
+	if got := cfg.Storage; got.State != (Database{Driver: "sqlite", Path: "data/alertforge.db"}) ||
+		got.History != nil || got.MaxBufferBytes != 0 {
+		t.Fatalf("default storage: %+v", got)
 	}
 
 	for name, input := range map[string]string{
@@ -29,5 +35,140 @@ func TestParse(t *testing.T) {
 				t.Fatal("invalid configuration accepted")
 			}
 		})
+	}
+}
+
+func TestInternalListen(t *testing.T) {
+	const base = "apiVersion: alertforge.io/v1alpha1\nkind: Configuration\nserver:\n"
+	cfg, err := parse([]byte(base + "  listen: ':9093'\n  internal_listen: '[::1]:9094'\n"))
+	if err != nil || cfg.Server.InternalListen != "[::1]:9094" {
+		t.Fatalf("internal listen: %q, %v", cfg.Server.InternalListen, err)
+	}
+
+	for name, address := range map[string]string{
+		"empty":                "''",
+		"null":                 "null",
+		"number":               "9094",
+		"missing port":         "'127.0.0.1'",
+		"hostname":             "'localhost:9094'",
+		"invalid port":         "':65536'",
+		"ephemeral port":       "':0'",
+		"same address":         "'[::1]:9093'",
+		"same normalized IP":   "'[0:0:0:0:0:0:0:1]:9093'",
+		"same normalized port": "'[::1]:09093'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parse([]byte(base + "  listen: '[::1]:9093'\n  internal_listen: " + address + "\n"))
+			if err == nil || !strings.Contains(err.Error(), "server.internal_listen") {
+				t.Fatalf("expected internal_listen error, got %v", err)
+			}
+		})
+	}
+	if _, err := parse([]byte(base + "  listen: ':9093'\n  internal_listen: '0.0.0.0:9093'\n")); err == nil {
+		t.Fatal("accepted equivalent wildcard addresses")
+	}
+}
+
+func TestStorageConfiguration(t *testing.T) {
+	const base = "apiVersion: alertforge.io/v1alpha1\nkind: Configuration\nserver:\n  listen: ':9093'\n"
+	for _, tt := range []struct {
+		name        string
+		yaml        string
+		want        Database
+		historyFile string
+		bufferBytes int64
+	}{
+		{
+			name: "sqlite file",
+			yaml: "  state: {path: /data/test.db}\n",
+			want: Database{Driver: "sqlite", Path: "/data/test.db"},
+		},
+		{
+			name: "postgres only",
+			yaml: "  state: {driver: postgres, dsn_file: /missing/state}\n",
+			want: Database{Driver: "postgres", DSNFile: "/missing/state"},
+		},
+		{
+			name:        "split storage",
+			yaml:        "  history: {driver: postgres, dsn_file: /missing/history}\n  max_buffer_bytes: 4096\n",
+			want:        Database{Driver: "sqlite", Path: "data/alertforge.db"},
+			historyFile: "/missing/history",
+			bufferBytes: 4096,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := parse([]byte(base + "storage:\n" + tt.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Storage.State != tt.want || cfg.Storage.MaxBufferBytes != tt.bufferBytes {
+				t.Fatalf("storage: %+v", cfg.Storage)
+			}
+			if tt.historyFile == "" {
+				if cfg.Storage.History != nil {
+					t.Fatal("expected co-located history")
+				}
+			} else if cfg.Storage.History == nil || *cfg.Storage.History != (Database{Driver: "postgres", DSNFile: tt.historyFile}) {
+				t.Fatalf("history database: %+v", cfg.Storage.History)
+			}
+		})
+	}
+
+	for name, input := range map[string]string{
+		"unknown":               "storage: {states: {}}\n",
+		"inline DSN":            "storage: {state: {driver: postgres, dsn: test}}\n",
+		"duplicate":             "storage: {state: {driver: sqlite, driver: postgres}}\n",
+		"null storage":          "storage: null\n",
+		"null state":            "storage: {state: null}\n",
+		"null history":          "storage: {history: null}\n",
+		"null buffer":           "storage: {max_buffer_bytes: null}\n",
+		"unknown driver":        "storage: {state: {driver: mysql}}\n",
+		"invalid path type":     "storage: {state: {path: false}}\n",
+		"blank path":            "storage: {state: {path: ' '}}\n",
+		"in-memory SQLite":      "storage: {state: {path: ':memory:'}}\n",
+		"SQLite DSN file":       "storage: {state: {driver: sqlite, dsn_file: /missing}}\n",
+		"postgres missing file": "storage: {state: {driver: postgres}}\n",
+		"postgres with path":    "storage: {state: {driver: postgres, dsn_file: /missing, path: file}}\n",
+		"SQLite history":        "storage: {history: {driver: sqlite}}\n",
+		"history missing file":  "storage: {history: {driver: postgres}}\n",
+		"history with path":     "storage: {history: {driver: postgres, dsn_file: /missing, path: file}}\n",
+		"history with PG state": "storage: {state: {driver: postgres, dsn_file: /a}, history: {driver: postgres, dsn_file: /b}}\n",
+		"negative buffer":       "storage: {history: {driver: postgres, dsn_file: /missing}, max_buffer_bytes: -1}\n",
+		"float buffer":          "storage: {history: {driver: postgres, dsn_file: /missing}, max_buffer_bytes: 1.5}\n",
+		"buffer out of range":   "storage: {history: {driver: postgres, dsn_file: /missing}, max_buffer_bytes: 9223372036854775808}\n",
+		"buffer without split":  "storage: {max_buffer_bytes: 10}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := parse([]byte(base + input)); err == nil {
+				t.Fatal("invalid configuration accepted")
+			}
+		})
+	}
+}
+
+func TestReadPostgresDSN(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "dsn")
+	const dsn = "postgres://user:example@postgres.invalid/db"
+	if err := os.WriteFile(file, []byte(dsn+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, storage := range []Storage{
+		{State: Database{Driver: "postgres", DSNFile: file}},
+		{State: Database{Driver: "sqlite"}, History: &Database{Driver: "postgres", DSNFile: file}},
+	} {
+		got, err := storage.ReadPostgresDSN()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != dsn {
+			t.Fatal("DSN was not read and trimmed")
+		}
+	}
+	if err := os.WriteFile(file, []byte(" \n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	storage := Storage{State: Database{Driver: "postgres", DSNFile: file}}
+	if _, err := storage.ReadPostgresDSN(); err == nil {
+		t.Fatal("empty DSN file accepted")
 	}
 }

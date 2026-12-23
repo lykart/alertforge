@@ -1,0 +1,21 @@
+apiVersion: alertforge.io/v1alpha1
+kind: Configuration
+server:
+  listen: ":9093"
+storage:
+  state:
+    driver: sqlite
+    path: /data/alertforge.db
+auth:
+  ingest:
+    type: bearer
+    sources:
+      - id: prometheus
+        token_file: /run/secrets/prometheus
+      - id: vmalert
+        token_file: /run/secrets/vmalert
+  api:
+    type: bearer
+    sources:
+      - id: reader
+        token_file: /run/secrets/reader

@@ -11,9 +11,42 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/lykart/alertforge/internal/auth"
+	"github.com/lykart/alertforge/internal/storage"
 )
 
-func handler(ctx context.Context, version string) http.Handler {
+const readinessTimeout = time.Second
+
+type backend interface {
+	reader
+	Ready(context.Context) error
+	Collector() prometheus.Collector
+	Apply(context.Context, []storage.Input) error
+}
+
+func authorize(w http.ResponseWriter, r *http.Request, policy *auth.Policy) (auth.Principal, int) {
+	principal, status := policy.Authorize(r)
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", policy.Challenge)
+	}
+	return principal, status
+}
+
+func protect(policy *auth.Policy, next http.Handler) http.Handler {
+	if policy == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, status := authorize(w, r, policy); status != 0 {
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func handler(ctx context.Context, version string, store backend, policies auth.Policies) http.Handler {
 	registry := prometheus.NewRegistry()
 	build := prometheus.NewGauge(prometheus.GaugeOpts{
 		Name:        "alertforge_build_info",
@@ -21,53 +54,107 @@ func handler(ctx context.Context, version string) http.Handler {
 		ConstLabels: prometheus.Labels{"version": version},
 	})
 	build.Set(1)
-	registry.MustRegister(build, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	registry.MustRegister(build, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}), store.Collector())
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{MaxRequestsInFlight: 4}))
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	if policies.Ingest != nil {
+		mux.Handle("POST /api/v2/alerts", newIngest(store, policies.Ingest, registry))
+	}
+	mux.Handle("GET /metrics", protect(policies.Metrics, promhttp.HandlerFor(registry, promhttp.HandlerOpts{MaxRequestsInFlight: 4})))
+	mux.Handle("GET /healthz", protect(policies.Probes, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-	})
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+	})))
+	mux.Handle("GET /readyz", protect(policies.Probes, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if ctx.Err() != nil {
 			http.Error(w, "shutting down", http.StatusServiceUnavailable)
 			return
 		}
+		probe, cancel := context.WithTimeout(r.Context(), readinessTimeout)
+		defer cancel()
+		if err := store.Ready(probe); err != nil || probe.Err() != nil || ctx.Err() != nil {
+			http.Error(w, "state storage unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
-	})
+	})))
 	return mux
 }
 
-func Serve(ctx context.Context, address, version string) error {
-	server := &http.Server{
-		Handler:           handler(ctx, version),
+func newServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
+		WriteTimeout:      20 * time.Second,
 		IdleTimeout:       time.Minute,
 		MaxHeaderBytes:    32 << 10,
 	}
+}
+
+func Serve(ctx context.Context, address, internal, version string, store backend, policies auth.Policies) error {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
 	}
-	slog.Info("listening", "address", listener.Addr().String(), "version", version)
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(listener) }()
-
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		slog.Info("shutting down")
+	services := handler(ctx, version, store, policies)
+	listeners := []net.Listener{listener}
+	if internal != "" {
+		second, err := net.Listen("tcp", internal)
+		if err != nil {
+			return errors.Join(err, listener.Close())
+		}
+		listeners = append(listeners, second)
 	}
+	return serveListeners(ctx, version, services, readHandler(store, policies.API), listeners)
+}
+
+func serveListeners(ctx context.Context, version string, services, public http.Handler, listeners []net.Listener) error {
+	if len(listeners) == 1 {
+		mux := http.NewServeMux()
+		mux.Handle("/api/v1/", public)
+		mux.Handle("/", services)
+		services = mux
+	}
+	servers := make([]*http.Server, len(listeners))
+	done := make(chan error, len(servers))
+	for i, listener := range listeners {
+		h := services
+		if len(listeners) == 2 && i == 0 {
+			h = public
+		}
+		server := newServer(h)
+		servers[i] = server
+		slog.Info("listening", "address", listener.Addr().String(), "version", version)
+		go func() { done <- server.Serve(listener) }()
+	}
+
+	var err error
+	remaining := len(servers)
+	select {
+	case err = <-done:
+		remaining--
+	case <-ctx.Done():
+	}
+	slog.Info("shutting down")
 	timeout, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := server.Shutdown(timeout); err != nil {
-		return err
+	stopped := make(chan error, len(servers))
+	for _, server := range servers {
+		go func() {
+			shutdownErr := server.Shutdown(timeout)
+			if shutdownErr != nil {
+				shutdownErr = errors.Join(shutdownErr, server.Close())
+			}
+			stopped <- shutdownErr
+		}()
 	}
-	if err := <-done; !errors.Is(err, http.ErrServerClosed) {
-		return err
+	for range servers {
+		err = errors.Join(err, <-stopped)
 	}
-	return nil
+	for range remaining {
+		if serveErr := <-done; !errors.Is(serveErr, http.ErrServerClosed) {
+			err = errors.Join(err, serveErr)
+		}
+	}
+	return err
 }

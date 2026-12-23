@@ -3,6 +3,7 @@
 !go.sum
 !cmd/**/*.go
 !internal/**/*.go
+!internal/storage/migrations/*.sql
 !configs/container.yaml
 **/*_test.go
 **/testdata/

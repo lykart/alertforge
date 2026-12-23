@@ -7,18 +7,63 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 
 	"go.yaml.in/yaml/v4"
 )
 
-const maxBytes = 1 << 20
+const (
+	maxBytes         = 1 << 20
+	defaultStatePath = "data/alertforge.db"
+)
 
 type Config struct {
 	APIVersion string `yaml:"apiVersion"`
 	Kind       string `yaml:"kind"`
 	Server     struct {
-		Listen string `yaml:"listen"`
+		Listen         string `yaml:"listen"`
+		InternalListen string `yaml:"internal_listen"`
 	} `yaml:"server"`
+	Auth      Auth      `yaml:"auth"`
+	Storage   Storage   `yaml:"storage"`
+	Sources   []Source  `yaml:"sources"`
+	Retention Retention `yaml:"retention"`
+}
+
+type Storage struct {
+	State          Database  `yaml:"state"`
+	History        *Database `yaml:"history"`
+	MaxBufferBytes int64     `yaml:"max_buffer_bytes"`
+}
+
+type Database struct {
+	Driver  string `yaml:"driver"`
+	Path    string `yaml:"path"`
+	DSNFile string `yaml:"dsn_file"`
+}
+
+// ReadPostgresDSN loads the secret only when opening or migrating storage.
+func (s Storage) ReadPostgresDSN() (string, error) {
+	file, field := s.State.DSNFile, "storage.state.dsn_file"
+	if s.History != nil {
+		file, field = s.History.DSNFile, "storage.history.dsn_file"
+	}
+	if file == "" {
+		return "", nil
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return "", fmt.Errorf("cannot open %s", field)
+	}
+	data, readErr := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err := errors.Join(readErr, f.Close()); err != nil {
+		return "", fmt.Errorf("cannot read %s", field)
+	}
+	dsn := strings.TrimSpace(string(data))
+	if len(data) > maxBytes || dsn == "" {
+		return "", fmt.Errorf("%s must contain a non-empty PostgreSQL DSN no larger than 1 MiB", field)
+	}
+	return dsn, nil
 }
 
 func Load(path string) (Config, error) {
@@ -41,32 +86,168 @@ func parse(data []byte) (Config, error) {
 	if err := yaml.Load(data, &doc); err != nil {
 		return Config{}, fmt.Errorf("invalid configuration: %w", err)
 	}
-	if err := checkKeys(&doc); err != nil {
+	if err := checkNodes(&doc, ""); err != nil {
 		return Config{}, err
 	}
-	var cfg Config
+	samplePercent := 100
+	cfg := Config{Retention: Retention{
+		OccurrenceDays:          90,
+		JournalDays:             30,
+		AnnotationSamplePercent: &samplePercent,
+	}}
 	if err := doc.Load(&cfg, yaml.WithKnownFields(), yaml.WithUniqueKeys()); err != nil {
 		return Config{}, fmt.Errorf("invalid configuration: %w", err)
 	}
 	if cfg.APIVersion != "alertforge.io/v1alpha1" || cfg.Kind != "Configuration" {
 		return Config{}, errors.New("expected apiVersion alertforge.io/v1alpha1 and kind Configuration")
 	}
-	host, port, err := net.SplitHostPort(cfg.Server.Listen)
-	if err != nil || (host != "" && net.ParseIP(host) == nil) {
-		return Config{}, errors.New("server.listen must be an IP address and port or :port")
+	listen, err := validateListen(cfg.Server.Listen, "server.listen")
+	if err != nil {
+		return Config{}, err
 	}
-	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-		return Config{}, errors.New("server.listen port must be between 1 and 65535")
+	if cfg.Server.InternalListen != "" {
+		internalListen, err := validateListen(cfg.Server.InternalListen, "server.internal_listen")
+		if err != nil {
+			return Config{}, err
+		}
+		if internalListen == listen {
+			return Config{}, errors.New("server.internal_listen must differ from server.listen")
+		}
+	}
+	if err := cfg.Storage.validate(); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Retention.validate(); err != nil {
+		return Config{}, err
+	}
+	if err := ValidateSources(cfg.Sources); err != nil {
+		return Config{}, err
+	}
+	if cfg.Auth.Ingest != nil && len(cfg.Sources) != 0 {
+		return Config{}, errors.New("auth.ingest and legacy sources cannot both be configured")
+	}
+	if err := cfg.Auth.validate(); err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }
 
-func checkKeys(node *yaml.Node) error {
-	for i, child := range node.Content {
-		if node.Kind == yaml.MappingNode && i%2 == 0 && child.ShortTag() != "!!str" {
-			return fmt.Errorf("line %d: configuration keys must be strings", child.Line)
+func validateListen(address, field string) (string, error) {
+	host, port, err := net.SplitHostPort(address)
+	ip := net.ParseIP(host)
+	if err != nil || (host != "" && ip == nil) {
+		return "", fmt.Errorf("%s must be an IP address and port or :port", field)
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return "", fmt.Errorf("%s port must be between 1 and 65535", field)
+	}
+	if ip.IsUnspecified() {
+		host = ""
+	} else if ip != nil {
+		host = ip.String()
+	}
+	return net.JoinHostPort(host, strconv.FormatUint(n, 10)), nil
+}
+
+func (s *Storage) validate() error {
+	if s.State.Driver == "" {
+		s.State.Driver = "sqlite"
+	}
+	switch s.State.Driver {
+	case "sqlite":
+		if s.State.DSNFile != "" {
+			return errors.New("storage.state.dsn_file requires the postgres driver")
 		}
-		if err := checkKeys(child); err != nil {
+		if s.State.Path == "" {
+			s.State.Path = defaultStatePath
+		}
+		if s.State.Path == ":memory:" {
+			return errors.New("sqlite storage.state.path must name a file")
+		}
+	case "postgres":
+		if s.State.DSNFile == "" || s.State.Path != "" {
+			return errors.New("postgres storage.state requires dsn_file and forbids path")
+		}
+	default:
+		return errors.New("storage.state.driver must be sqlite or postgres")
+	}
+	if s.History != nil {
+		if s.State.Driver != "sqlite" {
+			return errors.New("storage.history can only be set with sqlite state")
+		}
+		if s.History.Driver != "postgres" || s.History.DSNFile == "" || s.History.Path != "" {
+			return errors.New("storage.history requires driver postgres and dsn_file and forbids path")
+		}
+	}
+	if s.MaxBufferBytes < 0 {
+		return errors.New("storage.max_buffer_bytes must be non-negative")
+	}
+	if s.MaxBufferBytes > 0 && s.History == nil {
+		return errors.New("storage.max_buffer_bytes requires separate storage.history")
+	}
+	return nil
+}
+
+func checkNodes(node *yaml.Node, field string) error {
+	schemaField := field
+	if group, ok := strings.CutPrefix(field, "auth."); ok {
+		if _, policyField, ok := strings.Cut(group, "."); ok {
+			schemaField = policyField
+		}
+	}
+	switch schemaField {
+	case "sources":
+		if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" {
+			return fmt.Errorf("%s must be a sequence", field)
+		}
+		if len(node.Content) > maxSources {
+			return fmt.Errorf("%s must contain at most %d entries", field, maxSources)
+		}
+	case "retention.redact_annotations":
+		if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" {
+			return fmt.Errorf("%s must be a sequence", field)
+		}
+	case "storage", "storage.state", "storage.history", "sources[]", "retention",
+		"auth", "auth.default", "auth.ingest", "auth.api", "auth.metrics", "auth.probes":
+		if node.Kind != yaml.MappingNode || node.ShortTag() != "!!map" {
+			return fmt.Errorf("%s must be a mapping", field)
+		}
+	case "storage.state.driver", "storage.state.path", "storage.state.dsn_file",
+		"storage.history.driver", "storage.history.path", "storage.history.dsn_file",
+		"sources[].id", "sources[].token_file", "server.internal_listen", "type", "users_file", "source_id":
+		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" ||
+			strings.TrimSpace(node.Value) == "" || strings.ContainsRune(node.Value, 0) {
+			return fmt.Errorf("%s must be a non-empty string", field)
+		}
+	case "retention.redact_annotations[]":
+		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" {
+			return fmt.Errorf("%s must be a string", field)
+		}
+	case "storage.max_buffer_bytes", "retention.occurrence_days", "retention.journal_days",
+		"retention.annotation_sample_percent":
+		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" {
+			return fmt.Errorf("%s must be an integer", field)
+		}
+	}
+
+	for i, child := range node.Content {
+		childField := field
+		if node.Kind == yaml.MappingNode {
+			if i%2 == 0 {
+				if child.ShortTag() != "!!str" {
+					return fmt.Errorf("line %d: configuration keys must be strings", child.Line)
+				}
+				continue
+			}
+			childField = node.Content[i-1].Value
+			if field != "" {
+				childField = field + "." + childField
+			}
+		} else if node.Kind == yaml.SequenceNode {
+			childField += "[]"
+		}
+		if err := checkNodes(child, childField); err != nil {
 			return err
 		}
 	}

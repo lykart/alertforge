@@ -10,13 +10,15 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/lykart/alertforge/internal/auth"
 	"github.com/lykart/alertforge/internal/config"
 	"github.com/lykart/alertforge/internal/httpapi"
+	"github.com/lykart/alertforge/internal/storage"
 )
 
 var version = "dev"
 
-const usage = "usage: alertforge {serve|validate} [--config alertforge.yaml] | version"
+const usage = "usage: alertforge {serve|validate|migrate} [--config alertforge.yaml] | version"
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
@@ -40,7 +42,7 @@ func run(args []string) error {
 		}
 		fmt.Println("alertforge", version)
 		return nil
-	case "serve", "validate":
+	case "serve", "validate", "migrate":
 	default:
 		return errors.New(usage)
 	}
@@ -67,5 +69,42 @@ func run(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return httpapi.Serve(ctx, cfg.Server.Listen, version)
+
+	dsn, err := cfg.Storage.ReadPostgresDSN()
+	if err != nil {
+		return err
+	}
+	db := storage.Config{
+		SQLitePath:     cfg.Storage.State.Path,
+		PostgresDSN:    dsn,
+		MaxBufferBytes: cfg.Storage.MaxBufferBytes,
+		Retention:      storage.Retention{OccurrenceDays: cfg.Retention.OccurrenceDays, JournalDays: cfg.Retention.JournalDays},
+		Annotations:    storage.AnnotationPolicy{Redact: cfg.Retention.RedactAnnotations, SamplePercent: cfg.Retention.AnnotationSamplePercent},
+	}
+	if args[0] == "migrate" {
+		if err := storage.Migrate(ctx, db); err != nil {
+			return err
+		}
+		fmt.Println("storage migrations applied")
+		return nil
+	}
+
+	policies, err := auth.LoadPolicies(cfg)
+	if err != nil {
+		return err
+	}
+	store, err := storage.Open(ctx, db)
+	if err != nil {
+		return err
+	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		store.Run(workerCtx)
+	}()
+	err = httpapi.Serve(ctx, cfg.Server.Listen, cfg.Server.InternalListen, version, store, policies)
+	cancel()
+	<-workerDone
+	return errors.Join(err, store.Close())
 }
