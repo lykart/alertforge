@@ -1,6 +1,11 @@
 /IMPLEMENTATION.md
 /bin/
 /dist/
+/frontend/node_modules/
+/test/ui/node_modules/
+/frontend/dist/
+/.task/
+/backend/internal/httpapi/web/dist/
 /data/
 /coverage.out
 /.env

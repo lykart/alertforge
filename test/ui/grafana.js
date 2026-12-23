@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+
+const base = `http://127.0.0.1:${process.env.GRAFANA_PORT || 3300}`;
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1900 } });
+  const series = new Set();
+  const tables = new Set();
+  page.on("response", async response => {
+    if (!response.url().includes("/api/ds/query")) return;
+    const queries = response.request().postDataJSON().queries;
+    const { results } = await response.json().catch(() => ({}));
+    for (const { refId, expr, url } of queries) {
+      if (results?.[refId]?.frames?.some(frame => frame.data.values[0]?.length)) {
+        if (expr) series.add(expr);
+        if (url) tables.add(url.split("?")[0]);
+      }
+    }
+  });
+  await page.goto(`${base}/d/alertforge-overview/alertforge-overview`);
+  for (const value of ["Online", "AlertForgeDemo", "firing", "vmalert"]) {
+    await page.getByText(value, { exact: true }).first().waitFor({ timeout: 65000 });
+  }
+  if (series.size !== 6 || tables.size !== 2) {
+    await page.waitForEvent("requestfinished", {
+      predicate: () => series.size === 6 && tables.size === 2,
+      timeout: 65000,
+    });
+  }
+  assert.equal(series.size, 6, "Expected data for all six Prometheus panels");
+  assert.equal(tables.size, 2, "Expected data for both Infinity tables");
+  console.log("Grafana: six Prometheus panels and both Infinity tables returned demo data");
+} finally {
+  await browser.close();
+}

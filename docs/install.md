@@ -1,4 +1,8 @@
-# Install AlertForge 0.1.0
+# Install the local AlertForge preview
+
+The example version identifies an unpublished local build. The original
+Stage 7 archive predates the UI. For current source builds, add
+`ui: {type: none}` under `auth` in the loopback trial below to enable `/ui/`.
 
 Use one instance with a persistent writable data directory. No external
 database, receiver or notification credentials are required for SQLite.
@@ -113,4 +117,4 @@ together. `migrate` changes schemas; it does not transfer data between engines.
    recovery point require separate reconciliation.
 
 The [OpenAPI contract](openapi.yaml) describes reads. This release has
-no HA coordination, UI, OIDC, notification delivery or data transfer CLI.
+no HA coordination, OIDC, notification delivery or data transfer CLI.

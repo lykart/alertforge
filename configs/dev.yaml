@@ -1,0 +1,10 @@
+apiVersion: alertforge.io/v1alpha1
+kind: Configuration
+server:
+  listen: ":9093"
+storage:
+  state:
+    driver: sqlite
+    path: /data/dev.db
+auth:
+  default: {type: none}

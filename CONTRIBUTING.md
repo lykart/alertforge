@@ -4,7 +4,8 @@ Use a short-lived branch from `main` and submit a focused pull request.
 Use concise English commit messages and a squash merge. Include a test for
 each changed behavior and document any configuration or API changes.
 
-Run `task --list` to see the available tasks. `task fmt` formats sources.
+Run tasks at the repository root with Go Task v3, Go 1.27.5+ and Node.js 24
+with npm. `task --list` shows available tasks. `task fmt` formats sources.
 `task check` checks formatting, module consistency, vet, lint, race-enabled
 tests, example configurations and a static build. The race detector needs
 CGO and a working C compiler. Task fetches the pinned linter through Go.
@@ -12,7 +13,7 @@ CGO and a working C compiler. Task fetches the pinned linter through Go.
 Run `task integration` with Docker Compose to exercise both database engines
 and hybrid recovery. The task removes its temporary PostgreSQL container on
 exit. To use an existing **dedicated test database**, set
-`ALERTFORGE_TEST_POSTGRES_DSN` and run `go test -race -count=1 ./internal/storage`.
+`ALERTFORGE_TEST_POSTGRES_DSN` and run `go -C backend test -race -count=1 ./internal/storage`.
 Tests apply migrations and write records. Never point them at production.
 
 With Docker Compose and Python 3.9+, `task restore-test` verifies backups
@@ -22,7 +23,24 @@ receiver, an AlertForge outage, offline expiry after restart, PostgreSQL
 recovery and a 12 MiB filesystem. It removes its temporary credentials,
 containers and volumes on exit. Use `task measure` for a SQLite baseline.
 
-Edit SQL in `internal/storage/queries.sql` and versioned Goose migrations.
+## Development
+
+`backend/` owns the Go module; `frontend/` owns React, TypeScript and Vite.
+Use `task dev` to run a disposable anonymous SQLite server on loopback
+port 19093 and Vite at http://127.0.0.1:5173/ui/. POST synthetic alerts to
+port 19093. Frontend edits reload automatically; rebuild for Go changes.
+Run `docker compose -p alertforge-ui -f compose.dev.yaml down -v` to clean up.
+For local Vite with an existing server, run `task frontend:install` then
+`npm --prefix frontend run dev`. The `/api` proxy defaults to
+`http://127.0.0.1:9093`; override it with `ALERTFORGE_PROXY`.
+
+`task build` stages the Vite bundle for Go embedding. Use this instead of
+a bare `go build` for distribution. Edit `docs/openapi.yaml` to change the
+read contract; `npm --prefix frontend run generate` refreshes its types.
+After `task build`, run `task test:ui` for a Chromium smoke test with a
+temporary database, synthetic alert and random loopback port.
+
+Edit SQL in `backend/internal/storage/queries.sql` and versioned Goose migrations.
 Run `task generate` with sqlc 1.31.1 and commit the regenerated bindings.
 Use the common SQL subset and reference positional parameters in numeric
 order: SQLite assigns slots in order of first appearance.

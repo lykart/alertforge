@@ -1,0 +1,25 @@
+apiVersion: 1
+datasources:
+  - name: AlertForge History
+    uid: alertforge-history
+    type: yesoreyeram-infinity-datasource
+    access: proxy
+    url: $ALERTFORGE_URL
+    editable: false
+    jsonData:
+      auth_method: bearerToken
+      allowedHosts:
+        - $ALERTFORGE_URL
+      customHealthCheckEnabled: true
+      customHealthCheckUrl: $ALERTFORGE_URL/api/v1/system
+    secureJsonData:
+      bearerToken: $ALERTFORGE_READER_TOKEN
+  - name: AlertForge Metrics
+    uid: alertforge-metrics
+    type: prometheus
+    access: proxy
+    url: $PROMETHEUS_URL
+    editable: false
+    jsonData:
+      httpMethod: POST
+      timeInterval: 5s

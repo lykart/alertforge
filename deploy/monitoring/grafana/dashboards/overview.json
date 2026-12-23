@@ -1,0 +1,84 @@
+{
+  "uid": "alertforge-overview",
+  "title": "AlertForge · Overview",
+  "tags": ["alertforge"],
+  "schemaVersion": 39,
+  "time": {"from": "now-1h", "to": "now"},
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1, "type": "stat", "title": "History available",
+      "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "alertforge-metrics"},
+      "targets": [{"refId": "A", "expr": "alertforge_history_up{job=\"alertforge\"}", "instant": true}],
+      "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "Offline", "color": "red"}, "1": {"text": "Online", "color": "green"}}}]}, "overrides": []}
+    },
+    {
+      "id": 2, "type": "stat", "title": "Export queue",
+      "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "alertforge-metrics"},
+      "targets": [{"refId": "A", "expr": "alertforge_history_pending_bytes{job=\"alertforge\"}", "instant": true}],
+      "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []}
+    },
+    {
+      "id": 3, "type": "stat", "title": "Export lag",
+      "gridPos": {"x": 12, "y": 0, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "alertforge-metrics"},
+      "targets": [{"refId": "A", "expr": "alertforge_history_export_lag_seconds{job=\"alertforge\"}", "instant": true}],
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
+    },
+    {
+      "id": 4, "type": "stat", "title": "Dropped history records",
+      "gridPos": {"x": 18, "y": 0, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "alertforge-metrics"},
+      "targets": [{"refId": "A", "expr": "alertforge_history_dropped_total{job=\"alertforge\"}", "instant": true}],
+      "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []}
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "Observations per second · includes renewals",
+      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "alertforge-metrics"},
+      "targets": [{"refId": "A", "expr": "sum by (source) (rate(alertforge_ingest_observations_total{job=\"alertforge\"}[$__rate_interval]))", "legendFormat": "{{source}}"}]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "Database allocation",
+      "gridPos": {"x": 12, "y": 4, "w": 12, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "alertforge-metrics"},
+      "targets": [{"refId": "A", "expr": "alertforge_storage_database_size_bytes{job=\"alertforge\"}", "legendFormat": "{{role}}"}],
+      "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []}
+    },
+    {
+      "id": 7, "type": "table", "title": "Latest 20 occurrences started in range",
+      "gridPos": {"x": 0, "y": 11, "w": 24, "h": 9},
+      "datasource": {"type": "yesoreyeram-infinity-datasource", "uid": "alertforge-history"},
+      "targets": [{
+        "refId": "A", "type": "json", "source": "url", "parser": "backend", "format": "table",
+        "url": "/api/v1/alerts?limit=20&from=${__timeFrom:date:iso}&to=${__timeTo:date:iso}",
+        "url_options": {"method": "GET"}, "root_selector": "data",
+        "columns": [
+          {"selector": "startsAt", "text": "Started", "type": "timestamp"},
+          {"selector": "labels.alertname", "text": "Alert", "type": "string"},
+          {"selector": "status", "text": "Status", "type": "string"},
+          {"selector": "labels.severity", "text": "Severity", "type": "string"},
+          {"selector": "sourceId", "text": "Source", "type": "string"},
+          {"selector": "id", "text": "Occurrence ID", "type": "string"}
+        ]
+      }]
+    },
+    {
+      "id": 8, "type": "table", "title": "Current sources · first 20 by ID",
+      "gridPos": {"x": 0, "y": 20, "w": 24, "h": 6},
+      "datasource": {"type": "yesoreyeram-infinity-datasource", "uid": "alertforge-history"},
+      "targets": [{
+        "refId": "A", "type": "json", "source": "url", "parser": "backend", "format": "table",
+        "url": "/api/v1/sources?limit=20", "url_options": {"method": "GET"}, "root_selector": "data",
+        "columns": [
+          {"selector": "id", "text": "Source", "type": "string"},
+          {"selector": "active", "text": "Active", "type": "number"},
+          {"selector": "total", "text": "Total", "type": "number"},
+          {"selector": "lastSeenAt", "text": "Last observation", "type": "timestamp"}
+        ]
+      }]
+    }
+  ]
+}

@@ -4,7 +4,51 @@ Stages are independently testable changes. Release numbers describe intended
 scope, not dates. Keep the existing notification path active throughout
 passive evaluation. No release automatically switches production routing.
 
-## v0.1 — Passive Alert History
+## Release gates
+
+The first local Passive Alert History build at Stage 7 is a **technical
+milestone (not published)**. The first public release is **v0.1.0**. Its scope
+is full standalone and clustered functional coverage of the pinned
+Prometheus Alertmanager baseline, plus AlertForge's own workflows. The
+[compatibility matrix](alertmanager-compatibility.md) defines the baseline,
+evidence and separate requirements for claiming full parity, including HA.
+
+The public v0.1.0 gate requires:
+
+- Acceptance of Stages 0–17, including 3.1 and 7.1: passive history,
+  isolated replay, correlation and incidents, routing, Notification Outbox,
+  native delivery, silences, inhibition, schedules, Companion and Gateway.
+  Native delivery covers every baseline receiver, including outbound Telegram
+  notifications. An interactive Telegram bot is outside this scope.
+- Versioned conformance evidence for all rows in the
+  compatibility matrix, including upstream API, UI workflows, configuration,
+  tooling and integrations.
+- Embedded UI acceptance: Alerts, Timeline, Sources and System, plus the
+  upstream operator workflows in the compatibility matrix.
+- Stage 19 authentication, OIDC, scoped RBAC and administrative audit:
+  exercise service credentials, interactive sign-in, authorization on API
+  and UI actions, and audit records for privileged changes and denials.
+- Published installation instructions that pass the Stage 7 clean-install
+  exercise, a versioned Helm chart with a verified clean install and upgrade,
+  tagged OCI images published to GHCR with recorded digests, and Grafana
+  dashboards verified against Prometheus metrics for ingestion, storage and
+  history lag, routing, suppression and delivery.
+- Optional [Grafana integration](grafana.md): test the built-in Alertmanager
+  source and existing Camptocamp panels against the compatibility API.
+  Use Prometheus for metrics and Infinity for extended reads. Add documented
+  queries for each new UI resource, including replay, incidents, delivery,
+  suppression and comparison. Verify time ranges, variables, annotations,
+  cursor handling and server-side aggregates against known fixtures.
+  A custom Grafana plugin is not a release requirement.
+- A comparison report separating the pinned Alertmanager baseline, observed
+  deliveries and AlertForge simulation, plus a redacted import report
+  accounting for every configuration input and migration blocker.
+
+Stage 20 HA is a release gate for v0.1.0. Stage 18 and data transfer in
+Stage 19 are not release blockers. Keep the numbered implementation order;
+release gates identify the minimum evidence required. Stage 21 gates v1.0.
+
+## Passive Alert History
 
 Stages 0–3 establish the CLI, configuration, operational endpoints, lifecycle
 reducer, storage and Prometheus Alerts API v2 ingestion. Stage 3.1 adds
@@ -42,16 +86,30 @@ notification path with a local test receiver.
 survive restart correctly, and history export resumes without duplicate
 changes. Disabling AlertForge leaves the existing receiver functional.
 
-### Stage 7 — First release
+### Stage 7 — Passive technical milestone (not published)
 
-Ship versioned archives, checksums and a non-root image. Document installation,
-configuration, upgrades, supported databases and compatibility limits.
+Build local versioned archives, checksums and a non-root image. Document
+installation, configuration, upgrades, supported databases and compatibility
+limits.
 
 **Acceptance:** a fresh user can deploy, ingest, query, restart and retrieve
-the same history following only published instructions. No notification
-sender is enabled or required.
+the same history following only the standalone installation instructions
+intended for publication. No notification sender is enabled or required.
 
-## v0.2 — Replay and rules
+### Stage 7.1 — Monorepo and embedded UI
+
+Keep the Go backend and the React, Vite, Tailwind CSS and TypeScript frontend
+in one repository. Generate the typed frontend client from the backend
+OpenAPI contract. Embed the production UI assets in the Go binary and serve
+them from the same origin. Start with Alerts, Timeline, Sources and System.
+
+**Acceptance:** a clean checkout builds one runnable binary and container
+with the embedded UI; running either requires no frontend server. Verify
+generated-client drift in CI and exercise the four views against the real
+API, including filters, pagination, route access, and degraded history
+without presenting an outage as an empty result.
+
+## Replay and rules
 
 ### Stage 8 — Historical replay
 
@@ -62,16 +120,27 @@ format versions and explicit gap handling.
 transitions, including alerts open before the selected interval. Replay
 cannot modify live state or send notifications.
 
+### Stage 8.1 — Operational console
+
+Expose server-side state and activity aggregates, keyboard search, compact
+filters and responsive views with distinct severity and lifecycle indicators.
+
+**Acceptance:** counts include all pages. Current state remains visible
+during history outages. Mobile users can inspect alerts before opening filters.
+
 ### Stage 9 — Declarative rules and comparison
 
 Compile and type-check versioned YAML rules with CEL, limit evaluation
 cost, and add verification fixtures and baseline/candidate comparison.
+Keep pinned Alertmanager baseline results, observed deliveries and offline
+simulation separately attributable. Import Alertmanager configuration with
+the diagnostics and evidence described in the compatibility matrix.
 
 **Acceptance:** invalid rules fail offline with field-level diagnostics.
 Comparisons report predicted changes and missing evidence separately from
 real deliveries. Missed incidents require labeled ground truth.
 
-## v0.3 — Shadow incidents
+## Shadow incidents
 
 ### Stage 10 — Correlation
 
@@ -90,7 +159,7 @@ severity changes, flapping and decision explanations. Expose read APIs.
 **Acceptance:** timers and membership survive restart. Every decision is
 traceable to evidence and a rule version. Shadow mode emits no messages.
 
-## v0.4 — Routing and delivery decisions
+## Routing and delivery decisions
 
 ### Stage 12 — Policies and routing
 
@@ -109,17 +178,19 @@ deduplication, obsolete-job checks and delivery history.
 No stale retry reopens a resolved incident. Document possible duplicate sends
 when a receiver accepts a request but its response is lost.
 
-## v0.5 — Native delivery
+## Native delivery
 
 ### Stage 14 — Webhook and Telegram
 
 Add opt-in receivers, templates, message limits, backoff and rate limiting.
+Start with webhook and outbound Telegram; complete the baseline receiver
+matrix for public v0.1.0.
 
 **Acceptance:** test servers verify opening, escalation and resolution,
 including invalid credentials, throttling and timeouts. Split-mode delivery
 continues during a history outage. Logs contain no receiver credentials.
 
-## v0.6 — Suppression
+## Suppression
 
 ### Stage 15 — Silences, inhibition and schedules
 
@@ -129,7 +200,7 @@ schedules with explicit time zones and permissions.
 **Acceptance:** suppressed alerts remain visible. Expiry, daylight saving
 boundaries, restart and overlapping suppressions have deterministic tests.
 
-## v0.7 — Optional Alertmanager integration
+## Optional Alertmanager integration
 
 ### Stage 16 — Companion
 
@@ -148,7 +219,7 @@ identities and explicit loop prevention.
 No feedback loop, stranded old severity or accidental suppression bypass.
 Document fallback routing before enabling any production path.
 
-## v0.8 — Additional inputs and administration
+## Additional inputs and administration
 
 ### Stage 18 — Discrete events and analytics
 
@@ -162,16 +233,19 @@ silence during an outage cannot be mistaken for recovery.
 
 Add optional OIDC, scoped permissions, administrative audit records and
 offline SQLite/PostgreSQL transfer with verification.
+Authentication, OIDC, RBAC and audit are public v0.1.0 gates; offline
+database transfer can ship later.
 
 **Acceptance:** permission tests cover read, ingest and administration.
 Round trips preserve IDs, timestamps, journal order and pending jobs.
 
-## v0.9 — Resilience and scale
+## Resilience and scale
 
 ### Stage 20 — Multi-instance PostgreSQL
 
 Replace single-writer bottlenecks where measurements justify it. Coordinate
 timers, expiry, outbox leases and recovery across replicas.
+Validate externally visible HA behavior against the baseline before public v0.1.0.
 
 **Acceptance:** failover and concurrent workers preserve lifecycle invariants.
 Publish load results, failure modes, recovery objectives and independent
@@ -186,4 +260,5 @@ protocols and migration paths, and rehearse upgrade and rollback.
 
 **Acceptance:** compatibility fixtures, fault tests, package verification
 and clean-install exercises pass. Operators can run standalone without an
-external Alertmanager. Full Alertmanager configuration parity is out of scope.
+external Alertmanager. Maintain the versioned compatibility matrix and
+document any remaining differences in the release scope.

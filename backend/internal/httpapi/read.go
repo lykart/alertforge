@@ -1,0 +1,205 @@
+package httpapi
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/lykart/alertforge/internal/auth"
+	"github.com/lykart/alertforge/internal/history"
+	"github.com/lykart/alertforge/internal/replay"
+	"github.com/lykart/alertforge/internal/storage"
+)
+
+type reader interface {
+	replay.Reader
+	Overview(context.Context, time.Time, time.Duration, bool) (storage.Overview, error)
+	List(context.Context, storage.Filter) ([]storage.Record, error)
+	Find(context.Context, string) (storage.Record, error)
+	Timeline(context.Context, string, int64, int) ([]storage.Entry, error)
+	Sources(context.Context, string, int) ([]storage.SourceStatus, error)
+	SystemStatus(context.Context, time.Time, bool) (storage.SystemStatus, error)
+}
+
+type sourceView struct {
+	ID         string    `json:"id"`
+	LastSeenAt time.Time `json:"lastSeenAt"`
+	Active     int64     `json:"active"`
+	Total      int64     `json:"total"`
+}
+
+type historyView struct {
+	Available    bool      `json:"available"`
+	PendingBytes int64     `json:"pendingBytes"`
+	Dropped      int64     `json:"dropped"`
+	FirstGapAt   time.Time `json:"firstGapAt,omitzero"`
+	LastGapAt    time.Time `json:"lastGapAt,omitzero"`
+}
+
+type readResponse struct {
+	Data       any         `json:"data,omitempty"`
+	NextCursor string      `json:"nextCursor,omitempty"`
+	History    historyView `json:"history"`
+	Error      string      `json:"error,omitempty"`
+}
+
+func readHandler(store reader, policy *auth.Policy, version string) http.Handler {
+	if policy == nil {
+		return http.NotFoundHandler()
+	}
+	mux := http.NewServeMux()
+	slots := make(chan struct{}, 2)
+	read := protect(policy, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q, ok := parseQuery(r)
+		if !ok {
+			http.Error(w, "Invalid query or ID", http.StatusBadRequest)
+			return
+		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			http.Error(w, "Busy", http.StatusServiceUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		if r.Pattern == replayRoute {
+			result, err := replay.Run(ctx, store, q.filter, time.Now())
+			if errors.Is(err, storage.ErrRecordingLimit) {
+				http.Error(w, "Narrow the replay window or filters", http.StatusRequestEntityTooLarge)
+				return
+			}
+			if err != nil {
+				http.Error(w, "Replay unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(result)
+			return
+		}
+		stats, err := store.HistoryStatus(ctx)
+		if err != nil {
+			http.Error(w, "State unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		resp := readResponse{History: historyView{stats.Available, stats.PendingBytes, stats.Dropped, stats.FirstGapAt, stats.LastGapAt}}
+		if r.Pattern == overviewRoute {
+			writeOverview(ctx, w, store, q.window, resp.History)
+			return
+		}
+		if r.Pattern == systemRoute {
+			status, err := store.SystemStatus(ctx, time.Now(), stats.Available)
+			if err != nil {
+				http.Error(w, "State unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(systemView{
+				Version: version, StateDriver: status.StateDriver, HistoryDriver: status.HistoryDriver,
+				Split: status.Split, Ready: status.Ready, History: resp.History, ExportLagSeconds: status.ExportLagSeconds,
+				StateBytes: status.StateBytes, HistoryBytes: status.HistoryBytes,
+				Retention: map[string]int{"occurrenceDays": status.Retention.OccurrenceDays, "journalDays": status.Retention.JournalDays},
+			})
+			return
+		}
+		code := http.StatusOK
+		if !stats.Available && r.Pattern != sourcesRoute {
+			resp.Error = "History unavailable"
+			code = http.StatusServiceUnavailable
+		} else {
+			if err := resp.fetch(ctx, store, r.Pattern, q); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					http.Error(w, "Not found", http.StatusNotFound)
+					return
+				}
+				http.Error(w, "Read unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	for _, pattern := range []string{listRoute, detailRoute, timelineRoute, sourcesRoute, systemRoute, replayRoute, overviewRoute} {
+		mux.Handle(pattern, read)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		mux.ServeHTTP(w, r)
+	})
+}
+
+type systemView struct {
+	Version          string         `json:"version"`
+	StateDriver      string         `json:"stateDriver"`
+	HistoryDriver    string         `json:"historyDriver"`
+	Split            bool           `json:"split"`
+	Ready            bool           `json:"ready"`
+	History          historyView    `json:"history"`
+	ExportLagSeconds float64        `json:"exportLagSeconds"`
+	StateBytes       *int64         `json:"stateBytes,omitempty"`
+	HistoryBytes     *int64         `json:"historyBytes,omitempty"`
+	Retention        map[string]int `json:"retention"`
+}
+
+func (resp *readResponse) fetch(ctx context.Context, s reader, route string, q readQuery) error {
+	switch route {
+	case listRoute:
+		rows, err := s.List(ctx, q.filter)
+		if err != nil {
+			return err
+		}
+		if len(rows) > q.limit {
+			rows = rows[:q.limit]
+			last := rows[q.limit-1]
+			resp.NextCursor = q.cursor(fmt.Sprintf("%d,%s", last.Occurrence.StartsAt.UnixNano(), last.ID))
+		}
+		items := make([]history.Alert, len(rows))
+		for i, r := range rows {
+			items[i] = history.View(r)
+		}
+		resp.Data = items
+	case detailRoute:
+		r, err := s.Find(ctx, q.id)
+		if err != nil {
+			return err
+		}
+		resp.Data = history.View(r)
+	case timelineRoute:
+		rows, err := s.Timeline(ctx, q.id, q.sequence, q.limit+1)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			if _, err := s.Find(ctx, q.id); err != nil {
+				return err
+			}
+		}
+		if len(rows) > q.limit {
+			rows = rows[:q.limit]
+			resp.NextCursor = q.cursor(strconv.FormatInt(rows[q.limit-1].Sequence, 10))
+		}
+		resp.Data = history.Changes(rows)
+	case sourcesRoute:
+		rows, err := s.Sources(ctx, q.after, q.limit+1)
+		if err != nil {
+			return err
+		}
+		if len(rows) > q.limit {
+			rows = rows[:q.limit]
+			resp.NextCursor = q.cursor(rows[q.limit-1].ID)
+		}
+		items := make([]sourceView, len(rows))
+		for i, r := range rows {
+			items[i] = sourceView{r.ID, r.LastSeenAt, r.Active, r.Total}
+		}
+		resp.Data = items
+	}
+	return nil
+}

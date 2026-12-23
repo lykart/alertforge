@@ -17,9 +17,18 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: go install github.com/go-task/task/v3/cmd/task@v3.55.0
       - run: task check
+      - run: task test:ui
+      - run: npm --prefix frontend run generate
+      - run: git diff --exit-code -- frontend/src
       - run: task integration
       - run: task restore-test
       - run: task e2e

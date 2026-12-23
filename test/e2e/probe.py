@@ -108,6 +108,9 @@ def offline():
 
 def expired():
     api("hybrid", "readyz")
+    system = api("hybrid", "api/v1/system")
+    assert system["ready"] and system["split"] and not system["history"]["available"]
+    assert system["exportLagSeconds"] > 0 and "historyBytes" not in system
     page = api("hybrid", "api/v1/sources")
     assert not page["history"]["available"] and page["history"]["pendingBytes"] > 0
     assert page["data"][0]["active"] == 0 and page["data"][0]["total"] == 1
@@ -117,6 +120,9 @@ def expired():
 def exported():
     page = api("hybrid", "api/v1/alerts")
     assert page["history"] == {"available": True, "pendingBytes": 0, "dropped": 0}
+    system = api("hybrid", "api/v1/system")
+    assert system["historyBytes"] > 0 and system["stateBytes"] > 0
+    assert system["exportLagSeconds"] == 0 and system["history"]["available"]
     assert len(page["data"]) == 1
     alert = page["data"][0]
     deadline = datetime.fromisoformat(Path("/tmp/deadline").read_text())

@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: AlertForge
+    type: file
+    folder: AlertForge
+    options:
+      path: /var/lib/alertforge-dashboards

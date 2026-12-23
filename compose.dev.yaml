@@ -1,0 +1,18 @@
+services:
+  backend:
+    build: .
+    ports: ["127.0.0.1:19093:9093"]
+    volumes:
+      - ./configs/dev.yaml:/alertforge.yaml:ro
+    tmpfs:
+      - /data:uid=65532,gid=65532,mode=0700
+  frontend:
+    image: node:24-alpine
+    working_dir: /app
+    environment:
+      ALERTFORGE_PROXY: http://backend:9093
+    command: ["sh", "-ec", "npm ci && npm run dev -- --host 0.0.0.0"]
+    ports: ["127.0.0.1:5173:5173"]
+    volumes:
+      - ./frontend:/app:ro
+      - /app/node_modules

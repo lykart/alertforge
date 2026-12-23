@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.1.0 — Passive Alert History
+## Unreleased
+
+- Add a server-backed operational overview, keyboard search, severity and
+  duration indicators, and compact responsive views in both themes.
+
+- Replay historical transitions with baseline snapshots, coverage warnings
+  and step controls via the CLI, read API and embedded console.
+
+- Embed the history UI, add a separate `auth.ui` policy and expose system
+  health and retention settings through the read API.
+
+## Passive Alert History — local 0.1.0 milestone (unpublished)
 
 - Accept direct Prometheus Alerts API v2 batches from Prometheus and VMAlert.
 - Track occurrences, renewals, explicit resolutions, expiry and supersession.

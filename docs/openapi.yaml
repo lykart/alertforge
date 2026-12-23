@@ -3,7 +3,7 @@ info:
   title: AlertForge Read API
   version: 0.1.0
   description: |
-    Stage 4 read access to alert occurrences, their timelines, and known sources.
+    Read access to alert occurrences, their timelines, known sources and system status.
     The `auth.api` policy selects Basic authentication, Bearer authentication,
     or anonymous access. If `auth.api` is omitted, the API inherits `auth.default`.
     If neither is configured, these routes are disabled.
@@ -17,6 +17,98 @@ security:
   - bearerAuth: []
   - {}
 paths:
+  /api/v1/overview:
+    get:
+      operationId: getOverview
+      summary: Current alert counts and recorded activity
+      description: |
+        Active, critical, severity and source counts cover all current state.
+        The window applies only to recorded history, by UTC observation time.
+        When history is unavailable the recording field is absent.
+      parameters:
+        - name: window
+          in: query
+          schema: {type: string, enum: [1h, 6h, 24h, 7d], default: 24h}
+      responses:
+        '200':
+          description: State and optional history aggregates.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Overview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: Overview unavailable or service busy.
+  /api/v1/replay:
+    get:
+      operationId: replayHistory
+      summary: Reconstruct recorded changes without modifying live state
+      description: |
+        Initial firing snapshots precede the observation window. Changes are
+        ordered by observation time, then sequence. Warnings indicate partial
+        evidence. No expiry is inferred from unrecorded renewals.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Inclusive observation time.
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          required: true
+          description: Exclusive observation time.
+          schema: {type: string, format: date-time}
+        - name: source
+          in: query
+          schema: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$'}
+        - name: label
+          in: query
+          description: Exact key=value filters with distinct keys.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 16
+            items: {type: string}
+      responses:
+        '200':
+          description: Versioned replay result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Replay'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          description: Recording too large. Narrow the window or filters.
+        '503':
+          description: History unavailable or service busy.
+  /api/v1/system:
+    get:
+      operationId: getSystem
+      summary: Read storage health and non-sensitive runtime settings
+      responses:
+        '200':
+          description: State and export status. Database sizes are optional.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/System'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: State unavailable or service busy.
+          content:
+            text/plain:
+              schema:
+                type: string
   /api/v1/alerts:
     get:
       operationId: listAlerts
@@ -218,6 +310,85 @@ components:
           schema:
             type: string
   schemas:
+    NamedCount:
+      type: object
+      required: [name, count]
+      properties:
+        name: {type: string}
+        count: {type: integer, minimum: 0}
+    Overview:
+      type: object
+      required: [asOf, active, critical, sources, severity, history]
+      properties:
+        asOf: {type: string, format: date-time}
+        active: {type: integer, minimum: 0}
+        critical: {type: integer, minimum: 0}
+        sources: {type: integer, minimum: 0}
+        severity:
+          type: array
+          items: {$ref: '#/components/schemas/NamedCount'}
+        history: {$ref: '#/components/schemas/History'}
+        recording:
+          type: object
+          required: [activity, top, recent, outsideRetention]
+          properties:
+            outsideRetention: {type: boolean}
+            activity:
+              description: Openings in 24 contiguous half-open intervals ending at asOf.
+              type: array
+              minItems: 24
+              maxItems: 24
+              items:
+                type: object
+                required: [from, count]
+                properties:
+                  from: {type: string, format: date-time}
+                  count: {type: integer, minimum: 0}
+            top:
+              type: array
+              maxItems: 5
+              items: {$ref: '#/components/schemas/NamedCount'}
+            recent:
+              type: array
+              maxItems: 8
+              items: {$ref: '#/components/schemas/TimelineItem'}
+    Replay:
+      type: object
+      required: [formatVersion, from, to, initial, changes, activeAtEnd, warnings]
+      properties:
+        formatVersion: {type: integer, enum: [1]}
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+        initial:
+          type: array
+          items: {$ref: '#/components/schemas/TimelineItem'}
+        changes:
+          type: array
+          items: {$ref: '#/components/schemas/TimelineItem'}
+        activeAtEnd: {type: integer, minimum: 0}
+        warnings:
+          type: array
+          items: {type: string}
+    System:
+      type: object
+      required: [version, stateDriver, historyDriver, split, ready, retention, history, exportLagSeconds]
+      properties:
+        version: {type: string}
+        stateDriver: {type: string, enum: [sqlite, postgres]}
+        historyDriver: {type: string, enum: [sqlite, postgres]}
+        split: {type: boolean}
+        ready: {type: boolean}
+        retention:
+          type: object
+          required: [occurrenceDays, journalDays]
+          properties:
+            occurrenceDays: {type: integer}
+            journalDays: {type: integer}
+        history:
+          $ref: '#/components/schemas/History'
+        exportLagSeconds: {type: number, minimum: 0}
+        stateBytes: {type: integer, format: int64}
+        historyBytes: {type: integer, format: int64}
     History:
       type: object
       required: [available, pendingBytes, dropped]

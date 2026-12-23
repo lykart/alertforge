@@ -1,9 +1,17 @@
+FROM node:24-alpine AS frontend
+WORKDIR /src
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
 FROM golang:1.27.5-alpine AS build
 WORKDIR /src
-COPY go.mod go.sum ./
+COPY backend/go.mod backend/go.sum ./
 RUN go mod download
-COPY cmd ./cmd
-COPY internal ./internal
+COPY backend/cmd ./cmd
+COPY backend/internal ./internal
+COPY --from=frontend /src/dist ./internal/httpapi/web/dist
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /alertforge ./cmd/alertforge
 RUN mkdir -p /rootfs && mkdir -m 0700 /rootfs/data

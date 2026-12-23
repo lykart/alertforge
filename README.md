@@ -4,7 +4,7 @@ AlertForge is a standalone alert management engine for Prometheus-compatible
 systems, written in Go. The goal is to turn related alerts into incidents and
 let operators test routing and correlation rules against recorded history.
 
-**v0.1.0 — Passive Alert History.** AlertForge accepts Prometheus alert
+**Development preview — Passive Alert History.** AlertForge accepts Prometheus alert
 batches and exposes observed lifetimes through a [read API](docs/openapi.yaml).
 There is no notification sender yet. Keep your existing notification path.
 
@@ -59,9 +59,17 @@ the PostgreSQL profile or `-d alertforge_history` for hybrid history.
 These development databases use trust authentication on an internal network;
 only the temporary test database publishes a random loopback port.
 
+## Optional Grafana demo
+
+Run `task up:grafana` and open [AlertForge Overview](http://127.0.0.1:3300/d/alertforge-overview/alertforge-overview).
+The isolated local stack includes Grafana, Infinity, VictoriaMetrics,
+VMAlert and hybrid storage. Allow a minute for samples to accumulate.
+See [Grafana provisioning and API queries](docs/grafana.md).
+Stop this demo with `task down:grafana`.
+
 ## Run from source
 
-With Go 1.27.5 or later and Go Task v3:
+With Go 1.27.5 or later, Node.js 24 with npm and Go Task v3:
 
 ```sh
 task build
@@ -70,6 +78,28 @@ task build
 ./bin/alertforge migrate --config alertforge.yaml
 ./bin/alertforge serve --config alertforge.yaml
 ```
+
+## Web interface
+
+The binary includes a read-only UI at `/ui/` for the operational overview,
+alert history, timelines, replay, sources and system status. For a local trial, add these policies to the
+loopback configuration before starting the server:
+
+```yaml
+auth:
+  ui: {type: none}
+  api: {type: none}
+  ingest: {type: none, source_id: example}
+```
+
+Open [Overview](http://127.0.0.1:9093/ui/overview). Use Ctrl+K or Cmd+K
+to find a section, an exact alert name or an occurrence UUID. In Alerts,
+use the status selector or expand **Filters** for source, labels and dates.
+The monitoring Compose
+example enables the shell and requires the reader token from
+`data/dev-reader-token` for API calls. Enter it in the UI for this tab.
+Reader credentials entered in the UI are held in memory until reload or
+removal. Browser-managed HTTP Basic credentials can persist separately.
 
 ## Configuration
 
@@ -97,16 +127,23 @@ requests.
 
 ### Access policies
 
-Without `auth` or `sources`, ingestion and reads are disabled and operational endpoints
+Without `auth` or `sources`, ingestion, UI and reads are disabled and operational endpoints
 are open. An explicit `auth.default` applies to every group, including
 ingestion. Each group can override it with a complete policy:
 
 | Group | Routes |
 |---|---|
 | `ingest` | `POST /api/v2/alerts` |
-| `api` | `GET /api/v1/alerts`, detail, timeline and sources |
+| `api` | `GET /api/v1/alerts`, detail, timeline, sources, system, overview and replay |
+| `ui` | `GET /ui/` and its assets |
 | `metrics` | `GET /metrics` |
 | `probes` | `GET /healthz`, `GET /readyz` |
+
+For `ui`, set `basic` or `none`. If the default is Bearer, override `ui`
+explicitly for browser navigation: browsers cannot attach a custom Bearer
+header on first load. Serving the shell never grants read access by itself.
+Protect `api` independently. System status reports storage health, sizes,
+export lag and retention windows without paths or connection strings.
 
 For example, require HTTP Basic on all routes except probes:
 
@@ -154,7 +191,7 @@ auth:
 ```
 
 With `internal_listen`, **ingestion, metrics and probes move exclusively to
-that address**. The read API stays on `listen` when enabled. Without an
+that address**. The read API and UI stay on `listen` when enabled. Without an
 internal listener, all routes use `listen`. Restrict access to the
 internal port at the network layer. `none` works in any environment and
 uses a fixed source (`anonymous` by default), ignoring claimed identities.
@@ -219,10 +256,20 @@ groups inherit the same `auth.default`, which grants both permissions.
 
 | GET route | Result |
 |---|---|
+| `/api/v1/overview` | Current counts and recorded activity for `window=1h`, `6h`, `24h` (default) or `7d` |
 | `/api/v1/alerts` | Occurrences, newest start first |
 | `/api/v1/alerts/{id}` | Latest significant snapshot of one occurrence |
 | `/api/v1/alerts/{id}/timeline` | Changes in journal order, oldest first |
 | `/api/v1/sources` | Known sources, last observation and active/total identity counts |
+| `/api/v1/system` | Storage availability, allocation, retention and export lag |
+| `/api/v1/replay` | Initial firing snapshots and ordered changes in an observation window |
+
+Overview counts all current firing identities, including the subset with
+`severity=critical`, and all known sources. The window only affects the
+24 opening-count buckets, five most frequent alert names and eight latest
+transitions by observation time. State and history are sampled separately.
+When history is offline, `recording` is absent and current counts remain
+available. Check export gaps and `outsideRetention` before comparing totals.
 
 Filter occurrences by `source`, `status`, RFC 3339 `from` (inclusive)
 and `to` (exclusive) on start time, and up to 16 exact `label=key=value`
@@ -235,6 +282,37 @@ which reads state even when history is unavailable. Check `history.available`,
 `pendingBytes` and `dropped` before interpreting a result. The gap timestamps
 bound all recorded losses across sources. History routes return 503 when
 the history database cannot be reached.
+
+### Historical replay
+
+Open `/ui/replay`, choose a UTC interval and select **Run simulation**.
+Step through recorded transitions or use the slider. Replay reads existing
+history without starting timers, delivering notifications or changing alerts.
+The CLI opens existing stores read-only and requires the current schema:
+
+```sh
+./bin/alertforge replay --config alertforge.yaml \
+  --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z \
+  --source example --label severity=critical
+```
+
+The equivalent read API call for a local anonymous trial:
+
+```sh
+curl -fsSG http://127.0.0.1:9093/api/v1/replay \
+  --data-urlencode from=2026-01-01T00:00:00Z \
+  --data-urlencode to=2026-01-02T00:00:00Z \
+  --data-urlencode source=example --data-urlencode label=severity=critical
+```
+
+Both return JSON format version 1. `initial` holds the last firing snapshot
+for each period still open immediately before `from`. `changes` is ordered
+by **observation time** in `[from, to)` and journal sequence for ties.
+`activeAtEnd` counts periods firing after those changes. Always inspect
+`warnings` for retention, dropped records, pending exports or future time.
+Results are limited to 10,000 snapshots and 32 MiB of stored JSON combined.
+On HTTP 413, narrow the interval or filter by source and exact labels.
+See [replay semantics](docs/adr/0012-replay.md).
 
 ### Local monitoring demo
 
@@ -299,7 +377,7 @@ See [retention semantics](docs/adr/0010-retention.md),
 
 See the [stage-by-stage roadmap and acceptance criteria](docs/roadmap.md).
 
-1. **Alert History (v0.1):** receive `POST /api/v2/alerts` directly from
+1. **Alert History:** receive `POST /api/v2/alerts` directly from
    Prometheus or VMAlert, track alert lifetimes, and expose history and
    timelines. SQLite is the default, with PostgreSQL 17+ optional.
 2. **Replay and correlation:** evaluate declarative rules against recorded

@@ -1,7 +1,11 @@
 version: 2
 project_name: alertforge
+before:
+  hooks:
+    - task frontend:build
 builds:
-  - main: ./cmd/alertforge
+  - dir: backend
+    main: ./cmd/alertforge
     binary: alertforge
     flags: [-trimpath]
     env: [CGO_ENABLED=0]
@@ -25,6 +29,11 @@ archives:
       - docs/backup.md
       - docs/performance.md
       - docs/roadmap.md
+      - docs/alertmanager-compatibility.md
+      - docs/grafana.md
+      - deploy/monitoring/scrape.yaml
+      - deploy/monitoring/grafana/dashboards/*.json
+      - deploy/monitoring/grafana/provisioning/*/*.yaml
       - docs/adr/*.md
       - configs/container.yaml
       - configs/hybrid.yaml

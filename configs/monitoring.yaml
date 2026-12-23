@@ -11,6 +11,7 @@ storage:
     dsn_file: /run/secrets/history-dsn
   max_buffer_bytes: 67108864
 auth:
+  ui: {type: none}
   api:
     type: bearer
     sources:

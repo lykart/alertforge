@@ -4,7 +4,7 @@ From the repository root, build the binary and run the benchmark with Python 3
 on macOS or Linux. The script uses only the Python standard library.
 
 ```sh
-go build -trimpath -o bin/alertforge ./cmd/alertforge
+task build
 python3 scripts/measure.py
 ```
 
