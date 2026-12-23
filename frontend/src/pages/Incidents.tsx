@@ -1,6 +1,7 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Activity, ChevronDown, ExternalLink } from 'lucide-react'
 import { useState } from 'react'
+import { Muted } from '../components/Suppression'
 import { Link } from 'react-router-dom'
 import { api, unwrap } from '../api'
 import type { components } from '../generated/schema'
@@ -137,6 +138,7 @@ function IncidentRow({ decision }: { decision: Decision }) {
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <strong className="text-sm font-semibold">{rule}</strong>
               <Indicators incident={incident} />
+              <Muted id={id} detail={open} />
             </span>
             <span className="flex flex-wrap items-center gap-1.5">
               {Object.entries(labels).map(([name, value]) => (

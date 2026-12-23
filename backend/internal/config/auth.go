@@ -7,12 +7,13 @@ import (
 )
 
 type Auth struct {
-	Default *Policy `yaml:"default"`
-	Ingest  *Policy `yaml:"ingest"`
-	API     *Policy `yaml:"api"`
-	UI      *Policy `yaml:"ui"`
-	Metrics *Policy `yaml:"metrics"`
-	Probes  *Policy `yaml:"probes"`
+	Default  *Policy `yaml:"default"`
+	Ingest   *Policy `yaml:"ingest"`
+	API      *Policy `yaml:"api"`
+	Silences *Policy `yaml:"silences"`
+	UI       *Policy `yaml:"ui"`
+	Metrics  *Policy `yaml:"metrics"`
+	Probes   *Policy `yaml:"probes"`
 }
 
 type Policy struct {
@@ -30,6 +31,7 @@ func (a *Auth) validate() error {
 		{"auth.default", a.Default},
 		{"auth.ingest", a.Ingest},
 		{"auth.api", a.API},
+		{"auth.silences", a.Silences},
 		{"auth.ui", a.UI},
 		{"auth.metrics", a.Metrics},
 		{"auth.probes", a.Probes},

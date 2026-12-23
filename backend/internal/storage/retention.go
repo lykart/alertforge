@@ -106,7 +106,13 @@ func (s *Store) runRetention(ctx context.Context) {
 		case <-timer.C:
 		}
 		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
-		n, err := s.Prune(attempt, time.Now(), batch)
+		now := time.Now()
+		n, err := s.PruneNotifications(attempt, now.Add(-7*24*time.Hour), batch)
+		if err == nil && n < batch {
+			var more int
+			more, err = s.Prune(attempt, now, batch-n)
+			n += more
+		}
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("history cleanup failed")

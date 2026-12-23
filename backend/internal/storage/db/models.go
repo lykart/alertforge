@@ -9,3 +9,15 @@ type HistoryOutbox struct {
 	Payload   string
 	SizeBytes int64
 }
+
+type Notification struct {
+	Seq       int64
+	ID        string
+	GroupID   string
+	Status    string
+	UpdatedNs int64
+	DueNs     int64
+	Attempts  int32
+	Snapshot  string
+	SizeBytes int64
+}

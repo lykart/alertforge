@@ -17,11 +17,15 @@ import (
 	"github.com/lykart/alertforge/internal/auth"
 	"github.com/lykart/alertforge/internal/config"
 	"github.com/lykart/alertforge/internal/correlation"
+	"github.com/lykart/alertforge/internal/delivery"
 	"github.com/lykart/alertforge/internal/httpapi"
 	"github.com/lykart/alertforge/internal/incident"
+	"github.com/lykart/alertforge/internal/notification"
 	"github.com/lykart/alertforge/internal/replay"
+	"github.com/lykart/alertforge/internal/routing"
 	"github.com/lykart/alertforge/internal/shadow"
 	"github.com/lykart/alertforge/internal/storage"
+	"github.com/lykart/alertforge/internal/suppression"
 )
 
 var version = "dev"
@@ -30,6 +34,7 @@ const usage = `usage: alertforge {serve|validate|migrate} [--config alertforge.y
        alertforge replay [--config alertforge.yaml] --from RFC3339 --to RFC3339 [--source ID] [--label key=value ...]
        alertforge check-rules --rules FILE [--fixtures FILE]
        alertforge correlate --policy FILE [--check | --config alertforge.yaml --at RFC3339]
+       alertforge trace-routes --policy FILE [--check | --config alertforge.yaml --from RFC3339 --to RFC3339]
        alertforge compare --baseline FILE --candidate FILE [--evidence FILE] [--config alertforge.yaml] --from RFC3339 --to RFC3339 [--source ID] [--label key=value ...]
        alertforge import-alertmanager --root DIR --file FILE --baseline v0.35.1 --amtool PATH [--format json|text]`
 
@@ -61,7 +66,7 @@ func runCLI(args []string, out io.Writer) error {
 		return err
 	case "check-rules", "import-alertmanager":
 		return offlineCommand(args, out)
-	case "serve", "validate", "migrate", "replay", "compare", "correlate":
+	case "serve", "validate", "migrate", "replay", "compare", "correlate", "trace-routes":
 	default:
 		return errors.New(usage)
 	}
@@ -73,6 +78,12 @@ func runCLI(args []string, out io.Writer) error {
 	var comparison comparisonFiles
 	var policyFile, instant string
 	var check bool
+	if args[0] == "trace-routes" {
+		flags.StringVar(&policyFile, "policy", "", "RoutingPolicy file")
+		flags.BoolVar(&check, "check", false, "validate routing without opening storage")
+		flags.StringVar(&from, "from", "", "start time (RFC3339)")
+		flags.StringVar(&to, "to", "", "end time (RFC3339)")
+	}
 	if args[0] == "correlate" {
 		flags.StringVar(&policyFile, "policy", "", "CorrelationPolicy file")
 		flags.StringVar(&instant, "at", "", "exclusive observation cutoff (RFC3339, default now)")
@@ -102,6 +113,24 @@ func runCLI(args []string, out io.Writer) error {
 		return errors.New(usage)
 	}
 	var plan *comparisonPlan
+	var routes *routing.Policy
+	if args[0] == "trace-routes" {
+		data, err := readInput(policyFile, 256<<10)
+		if err != nil {
+			return fmt.Errorf("--policy: %w", err)
+		}
+		routes, err = routing.Parse(data)
+		if err != nil {
+			return err
+		}
+		if check {
+			if from != "" || to != "" {
+				return errors.New("--check cannot be combined with a trace window")
+			}
+			_, err = fmt.Fprintln(out, "routing policy valid", routes.Version)
+			return err
+		}
+	}
 	if args[0] == "compare" {
 		var err error
 		plan, err = comparison.load()
@@ -137,6 +166,40 @@ func runCLI(args []string, out io.Writer) error {
 		return err
 	}
 	var incidents *shadow.Worker
+	var planner storage.NotificationPlanner
+	var sender *delivery.Sender
+	if n := cfg.Notifications; n != nil && (args[0] == "serve" || args[0] == "validate") {
+		data, err := readInput(n.PolicyFile, 256<<10)
+		if err != nil {
+			return fmt.Errorf("notifications.policy_file: %w", err)
+		}
+		p, err := routing.Parse(data)
+		if err != nil {
+			return fmt.Errorf("notifications.policy_file: %w", err)
+		}
+		plan := routing.Planner{Policy: p, Mode: n.Mode}
+		if n.SuppressionFile != "" {
+			raw, err := readInput(n.SuppressionFile, 256<<10)
+			if err != nil {
+				return fmt.Errorf("notifications.suppression_file: %w", err)
+			}
+			plan.Suppression, err = suppression.Parse(raw)
+			if err != nil {
+				return fmt.Errorf("notifications.suppression_file: %w", err)
+			}
+		}
+		if n.Mode == "live" {
+			sender, err = delivery.Load(n.ReceiversFile, n.ExternalURL)
+			if err != nil {
+				return err
+			}
+			plan.Receivers = sender
+			if err := plan.Validate(); err != nil {
+				return err
+			}
+		}
+		planner = plan
+	}
 	if i := cfg.Incidents; i != nil && (args[0] == "serve" || args[0] == "validate") {
 		data, err := readInput(i.PolicyFile, 256<<10)
 		if err != nil {
@@ -187,7 +250,7 @@ func runCLI(args []string, out io.Writer) error {
 		_, err := fmt.Fprintln(out, "storage migrations applied")
 		return err
 	}
-	if args[0] == "replay" || args[0] == "compare" {
+	if args[0] == "replay" || args[0] == "compare" || routes != nil {
 		filter, err := replay.Parse(from, to, source, labels)
 		if err != nil {
 			return err
@@ -195,6 +258,15 @@ func runCLI(args []string, out io.Writer) error {
 		store, err := storage.OpenReadOnly(ctx, db)
 		if err != nil {
 			return err
+		}
+		if routes != nil {
+			ctx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			trace, err := routing.Run(ctx, store, routes, filter, time.Now().UTC())
+			if err := errors.Join(err, store.Close()); err != nil {
+				return err
+			}
+			return json.NewEncoder(out).Encode(trace)
 		}
 		result, err := replay.Run(ctx, store, filter, time.Now().UTC())
 		if err := errors.Join(err, store.Close()); err != nil {
@@ -214,9 +286,18 @@ func runCLI(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := store.ConfigureNotifications(ctx, planner, time.Now().UTC()); err != nil {
+		return errors.Join(errors.New("cannot initialize notification outbox; check policy, schema and queue capacity"), store.Close())
+	}
 	workerCtx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	workers.Go(func() { store.Run(workerCtx) })
+	if sender != nil {
+		workers.Go(func() { notification.RunLive(workerCtx, store, sender, cfg.Notifications.MinInterval) })
+	}
+	if cfg.Notifications != nil && cfg.Notifications.Mode == "test" {
+		workers.Go(func() { notification.Run(workerCtx, store, notification.TestSink{}) })
+	}
 	if incidents != nil {
 		workers.Go(func() { incidents.Run(workerCtx, store) })
 	}

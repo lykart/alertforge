@@ -96,8 +96,8 @@ UID and the data directory must be writable by it.
 
 ## Storage, upgrades and rollback
 
-Current source builds use schema 3 for incident decisions, including when
-incident tracking is disabled. Save any configured incident policy file
+Current source builds require schema 5 for audited silences even
+when notifications are disabled. Back up incident, routing and suppression policies
 alongside the server configuration.
 
 SQLite migrates on `serve`. For PostgreSQL 17+ see the [shared](../configs/postgres.yaml)
@@ -121,4 +121,5 @@ together. `migrate` changes schemas; it does not transfer data between engines.
    recovery point require separate reconciliation.
 
 The [OpenAPI contract](openapi.yaml) describes reads. This release has
-no HA coordination, OIDC, notification delivery or data transfer CLI.
+no HA coordination, OIDC or data transfer CLI. For [live delivery](notifications.md),
+mount the receiver configuration, templates and referenced files read-only.

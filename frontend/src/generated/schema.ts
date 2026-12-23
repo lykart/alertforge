@@ -4,6 +4,108 @@
  */
 
 export interface paths {
+    "/api/v1/suppression": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Current policy and reasons by occurrence or incident ID at the last planning pass */
+        get: operations["suppressionState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/silences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listSilences"];
+        put?: never;
+        post: operations["saveSilence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/silences/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["silenceHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/silences/{id}/expire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["expireSilence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Notification decisions and delivery attempts in descending sequence order */
+        get: operations["listNotifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routing/trace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Simulate an ordered routing policy on recorded alerts and incident decisions
+         * @description Timers start at the inclusive lower bound. No delivery or state changes.
+         */
+        post: operations["traceRoutes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/incidents": {
         parameters: {
             query?: never;
@@ -262,6 +364,101 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        SilenceInput: {
+            id?: string;
+            revision?: number;
+            /** Format: date-time */
+            startsAt: string;
+            /** Format: date-time */
+            endsAt: string;
+            comment: string;
+            matchers: components["schemas"]["Matchers"];
+        };
+        Matchers: {
+            name: string;
+            /** @enum {string} */
+            op: "=" | "!=" | "=~" | "!~";
+            value: string;
+        }[];
+        Silence: components["schemas"]["SilenceInput"] & {
+            id: string;
+            revision: number;
+            actor: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: date-time */
+            expiredAt?: string;
+            /** @enum {string} */
+            status: "pending" | "active" | "expired";
+        };
+        /** @enum {string} */
+        NotificationStatus: "shadow" | "pending" | "sending" | "retry" | "delivered" | "failed" | "obsolete";
+        NotificationPage: {
+            data: components["schemas"]["NotificationJob"][];
+            next?: number;
+        };
+        NotificationJob: {
+            sequence: number;
+            id: string;
+            version: string;
+            groupId: string;
+            route: string;
+            receiver: string;
+            /** @description Integration type and zero-based index for live delivery. */
+            integration?: string;
+            target: string;
+            action: string;
+            reason: string;
+            mode: string;
+            status: components["schemas"]["NotificationStatus"];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: date-time */
+            dueAt?: string;
+            attempts: number;
+            history: {
+                number: number;
+                /** Format: date-time */
+                at: string;
+                outcome: string;
+            }[];
+            subjects: {
+                id: string;
+                name: string;
+                sourceId: string;
+                sequence: number;
+            }[];
+        };
+        RoutingTrace: {
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+            version: string;
+            warnings: string[];
+            decisions: {
+                /** Format: date-time */
+                at: string;
+                /** @enum {string} */
+                action: "selected" | "suppressed" | "open" | "update" | "repeat" | "escalate" | "resolved";
+                reason: string;
+                route: string;
+                receiver: string;
+                /** @enum {string} */
+                target: "alert" | "incident";
+                groupId?: string;
+                /** Format: date-time */
+                dueAt?: string;
+                subjects: {
+                    id: string;
+                    name: string;
+                    sequence: number;
+                    sourceId: string;
+                }[];
+            }[];
+        };
         /** @enum {string} */
         IncidentState: "pending" | "active" | "recovering" | "resolved";
         IncidentPage: {
@@ -527,6 +724,27 @@ export interface components {
         };
     };
     responses: {
+        /** @description Current and pending silences first, then expired; individual revision histories are newest first */
+        SilenceList: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": {
+                    data: components["schemas"]["Silence"][];
+                    writable: boolean;
+                };
+            };
+        };
+        /** @description Committed revision */
+        SilenceSaved: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Silence"];
+            };
+        };
         /** @description Decisions from State, including the last contributing members during recovery. */
         IncidentPage: {
             headers: {
@@ -590,6 +808,8 @@ export interface components {
         };
     };
     parameters: {
+        WriteHeader: "1";
+        SilenceId: string;
         /** @description Return decisions strictly older than this sequence. */
         AfterDecision: number;
         /** @description Alert occurrence ID in canonical lowercase UUID form. */
@@ -616,6 +836,247 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    suppressionState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description State snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        enabled: boolean;
+                        muted: {
+                            [key: string]: string[];
+                        };
+                        policy?: {
+                            inhibitRules?: {
+                                name: string;
+                                equal?: string[] | null;
+                                sourceMatchers: components["schemas"]["Matchers"];
+                                targetMatchers: components["schemas"]["Matchers"];
+                            }[] | null;
+                            schedules?: {
+                                name: string;
+                                matchers: components["schemas"]["Matchers"];
+                                weekdays?: string[] | null;
+                                location: string;
+                                start: string;
+                                end: string;
+                                /** @enum {string} */
+                                mode: "mute" | "active" | "repeat";
+                                repeatInterval?: string;
+                            }[] | null;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description State unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listSilences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["SilenceList"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    saveSilence: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-AlertForge-Write": components["parameters"]["WriteHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SilenceInput"];
+            };
+        };
+        responses: {
+            200: components["responses"]["SilenceSaved"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Write denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    silenceHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["SilenceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["SilenceList"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Unknown silence */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    expireSilence: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-AlertForge-Write": components["parameters"]["WriteHeader"];
+            };
+            path: {
+                id: components["parameters"]["SilenceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                };
+            };
+        };
+        responses: {
+            200: components["responses"]["SilenceSaved"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Write denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listNotifications: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Return decisions strictly older than this sequence. */
+                after?: components["parameters"]["AfterDecision"];
+                status?: components["schemas"]["NotificationStatus"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Jobs from State. Test deliveries refer only to the local sink. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description State unavailable or busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    traceRoutes: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Document"];
+        responses: {
+            /** @description Simulated decisions in virtual time order. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingTrace"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Request */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Expected application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["RuleError"];
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     listIncidents: {
         parameters: {
             query?: {
@@ -998,6 +1459,8 @@ export interface operations {
                 /** @description Match the source ID exactly. */
                 source?: string;
                 status?: components["schemas"]["AlertStatus"];
+                /** @description Match current suppression. Only firing occurrences can be muted. */
+                muted?: boolean;
                 /** @description Inclusive lower bound on `startsAt`. */
                 from?: string;
                 /** @description Exclusive upper bound on `startsAt`. */

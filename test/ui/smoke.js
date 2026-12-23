@@ -22,7 +22,12 @@ storage:
   state: {driver: sqlite, path: history.db}
 incidents:
   policy_file: ${JSON.stringify(resolve("examples/rules/correlation.yaml"))}
+notifications:
+  mode: test
+  suppression_file: ${JSON.stringify(resolve("examples/rules/suppression.yaml"))}
+  policy_file: ${JSON.stringify(resolve("frontend/src/routing-example.yaml"))}
 auth:
+  silences: {type: none}
   ui: {type: none}
   api: {type: none}
   ingest: {type: none, source_id: synthetic-source}
@@ -116,6 +121,52 @@ auth:
   await page.getByText(/Evidence \(1\)/).first().waitFor();
   await page.getByRole("link", {name: /timeline/}).first().waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "incidents");
+  await page.getByRole("link", { name: "Routing", exact: true }).click();
+  await page.getByLabel("To (UTC)").fill(new Date(Date.now() + 60000).toISOString().slice(0, 19));
+  await page.getByRole("button", { name: "Trace routes" }).click();
+  await page.getByRole("combobox", { name: "Route", exact: true }).selectOption("critical");
+  await page.getByRole("button", { name: /Planned notifications \(1\)/ }).click();
+  await page.getByRole("button", { name: /open critical/ }).click();
+  await page.getByRole("link", { name: /SyntheticBurst/ }).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "routing");
+  await page.getByRole("link", { name: "Notifications", exact: true }).click();
+  const delivered = page.waitForResponse(r => r.url().includes("/api/v1/notifications?") && r.url().includes("status=delivered"));
+  await page.getByRole("combobox", { name: "Status" }).selectOption("delivered");
+  const jobs = await (await delivered).json();
+  if (jobs.next && !jobs.data.some(job => job.receiver === "oncall")) {
+    await page.getByRole("button", { name: "Load more notifications" }).click();
+  }
+  await page.getByRole("button", { name: /oncall.*delivered/i }).first().click();
+  await page.getByText("Attempt history", {exact: true}).waitFor();
+  await page.getByText("SyntheticBurst", {exact: true}).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "notifications");
+  await page.getByRole("link", { name: "Silences", exact: true }).click();
+  await page.getByText("critical-over-warning").waitFor();
+  const click = name => page.getByRole("button", { name, exact: true }).click();
+  await click("New silence");
+  await page.getByLabel("Value 1").fill("SyntheticBurst");
+  await page.getByLabel("Comment", {exact: true}).fill("Synthetic maintenance");
+  await click("Create silence");
+  await page.getByText(/1 muted/).waitFor();
+  await page.getByRole("link", { name: "Alerts", exact: true }).click();
+  await page.getByLabel("Suppression", {exact: true}).selectOption("true");
+  await page.locator("tbody tr").filter({hasText: "SyntheticBurst"}).waitFor();
+  assert.equal(await page.locator("tbody tr").count(), 1);
+  await page.getByLabel("Status", {exact: true}).selectOption("firing");
+  await page.getByLabel("Suppression", {exact: true}).selectOption("false");
+  await page.locator("tbody tr").filter({hasText: "Test"}).first().waitFor();
+  assert.equal(await page.locator("tbody tr").filter({hasText: "SyntheticBurst"}).count(), 0);
+  await page.getByRole("link", { name: "Silences", exact: true }).click();
+  await click("Edit");
+  await page.getByRole("textbox", { name: "Comment" }).fill("Maintenance extended");
+  await click("Save changes");
+  await page.getByText(/Revision 2 by/).waitFor();
+  await click("Expire");
+  await click("Expire silence");
+  await page.getByText(/Revision 3 by/).waitFor();
+  await click("History");
+  await page.getByText(/Revision 1 by/).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "silences");
   for (const [route, text] of [["overview", /21 in 24h/], ["sources", /synthetic-source/], ["system", /sqlite/i], ["alerts", /Test\d+/]]) {
     await page.goto(`${base}/ui/${route}`);
     await page.getByText(text).first().waitFor();
@@ -126,7 +177,7 @@ auth:
   await page.route("**/api/v1/alerts?*", route => route.fulfill({ status: 503, body: "Read unavailable" }));
   await page.reload();
   await page.getByText(/Service unavailable \(503\)/).waitFor();
-  console.log("Embedded UI: overview, search, alerts, deep link, timeline, replay, rules, import, diff, correlation, incidents, sources and system OK");
+  console.log("Embedded UI: overview, search, alerts, deep link, timeline, replay, rules, import, diff, correlation, incidents, routing, sources and system OK");
 } finally {
   if (server?.exitCode === null && server.kill()) await once(server, "exit");
   await browser?.close();

@@ -84,6 +84,43 @@ func TestLoadPoliciesRejectsSharedBearer(t *testing.T) {
 	}
 }
 
+func TestSilencesPolicy(t *testing.T) {
+	writer := &config.Policy{Type: "bearer", Sources: []config.Source{
+		{ID: "writer", TokenFile: writeToken(t, "sample-shared")},
+	}}
+	sender := &config.Policy{Type: "bearer", Sources: []config.Source{
+		{ID: "sender", TokenFile: writeToken(t, "sample-shared\n")},
+	}}
+	for _, cfg := range []config.Config{
+		{Auth: config.Auth{Default: sender, Silences: writer}},
+		{Auth: config.Auth{Ingest: sender, Silences: writer}},
+		{Auth: config.Auth{Silences: writer}, Sources: sender.Sources},
+	} {
+		if _, err := LoadPolicies(cfg); err == nil || !strings.Contains(err.Error(), "auth.silences and effective auth.ingest") {
+			t.Fatalf("expected shared bearer error, got %v", err)
+		}
+	}
+	p, err := LoadPolicies(config.Config{Auth: config.Auth{Default: writer}})
+	if err != nil || p.Silences != nil {
+		t.Fatalf("unexpected default write access: %+v, %v", p, err)
+	}
+	users := writeToken(t, "ops: "+testBasicHash(t, "sample-password")+"\n")
+	p, err = LoadPolicies(config.Config{Auth: config.Auth{
+		Default: &config.Policy{Type: "none"}, Silences: &config.Policy{Type: "basic", UsersFile: users},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	if _, status := p.Silences.Authorize(r); status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated write: %d", status)
+	}
+	r.SetBasicAuth("ops", "sample-password")
+	if got, status := p.Silences.Authorize(r); status != 0 || got.Subject != "ops" {
+		t.Fatalf("basic writer: %+v, %d", got, status)
+	}
+}
+
 func TestLoadPoliciesAPIAccess(t *testing.T) {
 	users := writeToken(t, "reader: "+testBasicHash(t, "sample-password")+"\n")
 	policies, err := LoadPolicies(config.Config{Auth: config.Auth{

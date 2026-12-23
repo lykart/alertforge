@@ -102,3 +102,88 @@ DELETE FROM incident_decisions WHERE seq IN (
     WHERE h.is_latest AND h.state = 'resolved' AND h.updated_ns < $1
     ORDER BY h.updated_ns, h.seq, d.seq LIMIT $2
 );
+
+-- name: RoutingCheckpoint :one
+SELECT snapshot, next_ns, suppression_ns FROM notification_checkpoint WHERE singleton = 1;
+
+-- name: SuppressionDue :one
+SELECT EXISTS(SELECT 1 FROM notification_checkpoint WHERE singleton = 1 AND suppression_ns <> 0 AND suppression_ns <= $1);
+
+-- name: RoutingDue :one
+SELECT EXISTS(SELECT 1 FROM notification_checkpoint WHERE singleton = 1 AND next_ns <> 0 AND next_ns <= $1);
+
+-- name: SaveRoutingCheckpoint :exec
+INSERT INTO notification_checkpoint (singleton, snapshot, next_ns, suppression_ns) VALUES (1, $1, $2, $3)
+ON CONFLICT (singleton) DO UPDATE SET snapshot = excluded.snapshot, next_ns = excluded.next_ns, suppression_ns = excluded.suppression_ns;
+
+-- name: RoutingAlerts :many
+SELECT snapshot FROM alert_state WHERE deadline_ns > $1 ORDER BY fingerprint LIMIT 10001;
+
+-- name: RoutingIncidents :many
+SELECT seq, snapshot FROM incident_decisions WHERE is_latest AND state <> 'resolved' ORDER BY seq LIMIT 10001;
+
+-- name: ResetNotifications :exec
+UPDATE notifications SET status = 'obsolete', updated_ns = $1
+WHERE status IN ('pending', 'retry', 'sending');
+
+-- name: InvalidateNotifications :exec
+UPDATE notifications SET status = 'obsolete', updated_ns = $1
+WHERE group_id = $2 AND status IN ('pending', 'retry', 'sending');
+
+-- name: NextNotification :one
+UPDATE storage_meta SET last_notification = last_notification + 1 WHERE singleton = 1 RETURNING last_notification;
+
+-- name: InsertNotification :exec
+INSERT INTO notifications (seq, id, group_id, status, updated_ns, due_ns, snapshot, size_bytes)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING;
+
+-- name: NotificationUsage :one
+SELECT COUNT(*) AS jobs, CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS bytes
+FROM notifications WHERE status IN ('pending', 'retry', 'sending');
+
+-- name: DueNotification :one
+SELECT * FROM notifications WHERE due_ns <= $1 AND status IN ('pending', 'retry', 'sending')
+ORDER BY due_ns, seq LIMIT 1;
+
+-- name: SendingNotification :one
+SELECT * FROM notifications WHERE id = $1 AND status = 'sending' AND attempts = $2;
+
+-- name: UpdateNotification :exec
+UPDATE notifications SET status = $1, updated_ns = $2, due_ns = $3, attempts = $4, snapshot = $5
+WHERE seq = $6;
+
+-- name: Notifications :many
+SELECT * FROM notifications WHERE seq <= $1 AND (status = $2 OR $2 = '')
+ORDER BY seq DESC LIMIT $3;
+
+-- name: PruneNotifications :execrows
+DELETE FROM notifications WHERE seq IN (
+    SELECT n.seq FROM notifications n WHERE n.updated_ns < $1
+    AND n.status IN ('shadow', 'delivered', 'failed', 'obsolete')
+    ORDER BY n.updated_ns, n.seq LIMIT $2
+);
+
+-- name: SilenceHead :one
+SELECT snapshot FROM silence_revisions WHERE id = $1 AND is_latest;
+
+-- name: SilenceAudit :many
+SELECT snapshot FROM silence_revisions WHERE id = $1 ORDER BY revision DESC LIMIT 500;
+
+-- name: SilenceHeads :many
+SELECT snapshot FROM silence_revisions WHERE is_latest
+ORDER BY CASE WHEN NOT expired AND end_ns > $1 THEN 0 ELSE 1 END, end_ns DESC, id
+LIMIT 500;
+
+-- name: PlannedSilences :many
+SELECT snapshot FROM silence_revisions WHERE is_latest AND NOT expired AND end_ns > $1
+ORDER BY end_ns DESC, id;
+
+-- name: CountPlannedSilences :one
+SELECT COUNT(*) FROM silence_revisions WHERE is_latest AND NOT expired AND end_ns > $1;
+
+-- name: SupersedeSilence :execrows
+UPDATE silence_revisions SET is_latest = FALSE WHERE id = $1 AND revision = $2 AND is_latest;
+
+-- name: InsertSilence :exec
+INSERT INTO silence_revisions (id, revision, expired, end_ns, snapshot)
+VALUES ($1, $2, $3, $4, $5);

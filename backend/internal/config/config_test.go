@@ -21,6 +21,23 @@ func TestIncidents(t *testing.T) {
 	}
 }
 
+func TestNotifications(t *testing.T) {
+	const header = "apiVersion: alertforge.io/v1alpha1\nkind: Configuration\nserver: {listen: ':9093'}\nnotifications: "
+	cfg, err := parse([]byte(header + "{policy_file: routes.yaml}"))
+	if err != nil || cfg.Notifications.Mode != "shadow" {
+		t.Fatalf("default mode: %v", err)
+	}
+	cfg, err = parse([]byte(header + "{mode: live, policy_file: routes.yaml, receivers_file: receivers.yaml}"))
+	if err != nil || cfg.Notifications.MinInterval != time.Second {
+		t.Fatalf("live default: %v", err)
+	}
+	for _, bad := range []string{"null", "{}", "{policy_file: 123}", "{policy_file: x, mode: live}", "{policy_file: x, mode: true}", "{policy_file: x, url: test}", "{policy_file: x, mode: test, receivers_file: y}", "{policy_file: x, mode: live, receivers_file: y, min_interval: 6s}"} {
+		if _, err := parse([]byte(header + bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
 func TestParse(t *testing.T) {
 	const header = "apiVersion: alertforge.io/v1alpha1\nkind: Configuration\n"
 	const valid = header + "server:\n  listen: '[::1]:9093'\n"

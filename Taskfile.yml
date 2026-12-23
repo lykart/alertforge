@@ -38,6 +38,7 @@ tasks:
       - bin/alertforge check-rules --rules examples/rules/baseline.yaml
       - bin/alertforge check-rules --rules examples/rules/candidate.yaml --fixtures examples/rules/tests.yaml
       - bin/alertforge correlate --policy examples/rules/correlation.yaml --check
+      - bin/alertforge trace-routes --policy frontend/src/routing-example.yaml --check
 
   generate:
     desc: Regenerate SQL bindings and the TypeScript API contract

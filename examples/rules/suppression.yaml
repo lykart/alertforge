@@ -1,0 +1,27 @@
+apiVersion: alertforge.io/v1alpha1
+kind: SuppressionPolicy
+inhibit_rules:
+  - name: critical-over-warning
+    source_matchers:
+      - {name: severity, op: '=', value: critical}
+    target_matchers:
+      - {name: severity, op: '=', value: warning}
+    equal: [environment, cluster, instance]
+schedules:
+  - name: weekly-maintenance
+    matchers:
+      - {name: environment, op: '=', value: staging}
+    location: Europe/Berlin
+    weekdays: [sunday]
+    start: '01:00'
+    end: '03:00'
+    mode: mute
+  - name: daytime-repeat
+    matchers:
+      - {name: severity, op: '=', value: critical}
+    location: Europe/Berlin
+    weekdays: [monday, tuesday, wednesday, thursday, friday]
+    start: '09:00'
+    end: '17:00'
+    mode: repeat
+    repeat_interval: 30m

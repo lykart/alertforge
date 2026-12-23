@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"time"
 
 	"github.com/lykart/alertforge/internal/incident"
 	"github.com/lykart/alertforge/internal/storage/db"
@@ -25,8 +26,12 @@ func (s *Store) SaveDecisions(ctx context.Context, changes []Decision) error {
 		return nil
 	}
 	return transaction(ctx, s.state, func(q *db.Queries) error {
+		var at time.Time
 		for _, change := range changes {
 			i := change.Incident
+			if i.UpdatedAt.After(at) {
+				at = i.UpdatedAt
+			}
 			if i.ID == "" || i.State == "" || i.UpdatedAt.IsZero() || !validTime(i.UpdatedAt) {
 				return errors.New("invalid incident ID, state or update time")
 			}
@@ -60,7 +65,7 @@ func (s *Store) SaveDecisions(ctx context.Context, changes []Decision) error {
 		if size > maxDecisionBytes {
 			return ErrDecisionLimit
 		}
-		return nil
+		return s.planNotifications(ctx, q, at, true)
 	})
 }
 

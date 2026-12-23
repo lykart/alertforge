@@ -4,10 +4,11 @@ AlertForge is a standalone alert management engine for Prometheus-compatible
 systems, written in Go. The goal is to turn related alerts into incidents and
 let operators test routing and correlation rules against recorded history.
 
-**Development preview — alert history and offline rules.** AlertForge accepts
+**Development preview — single instance.** AlertForge accepts
 Prometheus alert batches, exposes observed lifetimes through a
 [read API](docs/openapi.yaml) and compares rule sets against recorded history.
-There is no notification sender yet. Keep your existing notification path.
+Optional [native delivery](docs/notifications.md) uses all 18 receiver types
+from Alertmanager v0.35.1. Delivery is disabled by default.
 
 Start with the [installation and upgrade guide](docs/install.md) for a
 binary archive or image. See the [release notes](CHANGELOG.md) for limits.
@@ -82,9 +83,10 @@ task build
 
 ## Web interface
 
-The binary includes a read-only UI at `/ui/` for the operational overview,
-alert history, timelines, replay, rules, correlation, shadow incidents,
-sources and system status. For a local trial, add these policies to the
+The binary includes a UI at `/ui/` for the operational overview,
+alert history, timelines, replay, rules, correlation, shadow incidents, routing traces, notifications,
+silences, sources and system status. Silence writes require explicit permission.
+For a local trial, add these policies to the
 loopback configuration before starting the server:
 
 ```yaml
@@ -130,13 +132,14 @@ requests.
 ### Access policies
 
 Without `auth` or `sources`, ingestion, UI and reads are disabled and operational endpoints
-are open. An explicit `auth.default` applies to every group, including
-ingestion. Each group can override it with a complete policy:
+are open. An explicit `auth.default` applies to every group except
+silence writes. Each group can specify a complete policy:
 
 | Group | Routes |
 |---|---|
 | `ingest` | `POST /api/v2/alerts` |
-| `api` | `GET /api/v1/alerts`, detail, timeline, incidents, sources, system, overview and replay; temporary `POST /api/v1/rules/*` and `POST /api/v1/correlation` simulations |
+| `api` | `GET /api/v1/alerts`, detail, timeline, incidents, notifications, silences, suppression, sources, system, overview and replay; temporary `POST /api/v1/rules/*`, `POST /api/v1/correlation` and `POST /api/v1/routing/trace` simulations |
+| `silences` | Create, edit and expire silences. Disabled unless explicitly configured. |
 | `ui` | `GET /ui/` and its assets |
 | `metrics` | `GET /metrics` |
 | `probes` | `GET /healthz`, `GET /readyz` |
@@ -197,7 +200,7 @@ that address**. The read API and UI stay on `listen` when enabled. Without an
 internal listener, all routes use `listen`. Restrict access to the
 internal port at the network layer. `none` works in any environment and
 uses a fixed source (`anonymous` by default), ignoring claimed identities.
-`auth.default: {type: none}` explicitly opens all groups including ingestion.
+`auth.default: {type: none}` opens all groups except silence writes.
 
 ### Ingestion
 
@@ -273,7 +276,8 @@ transitions by observation time. State and history are sampled separately.
 When history is offline, `recording` is absent and current counts remain
 available. Check export gaps and `outsideRetention` before comparing totals.
 
-Filter occurrences by `source`, `status`, RFC 3339 `from` (inclusive)
+Filter occurrences by `source`, `status`, `muted=true|false` (current suppression;
+only firing alerts can be muted), RFC 3339 `from` (inclusive)
 and `to` (exclusive) on start time, and up to 16 exact `label=key=value`
 matches. All predicates must match. Pages default to 10 items (maximum
 20). Pass `nextCursor` as `cursor` with the same route and filters.
@@ -382,8 +386,49 @@ incidents:
 Open [Incidents](http://127.0.0.1:9093/ui/incidents) and expand a row to
 inspect membership, severity, deadlines and decision evidence. The example
 groups by `environment`, `instance` and `cluster` within each source.
-Tracking is opt-in and sends no notifications. See [incident lifecycle](docs/incidents.md)
+Tracking and delivery are separate opt-ins. See [incident lifecycle](docs/incidents.md)
 and [schema upgrade instructions](docs/install.md#storage-upgrades-and-rollback).
+
+### Trace routing decisions
+
+Open [Routing](http://127.0.0.1:9093/ui/routing), choose a UTC interval and
+select **Trace routes**. The example sends critical alerts directly to the
+simulated `oncall` receiver and escalates incidents after five minutes.
+Use **Planned notifications** to inspect the schedule and **Suppressed** to
+see why a route did not fire. No policy is installed or message delivered.
+
+```sh
+bin/alertforge trace-routes --policy frontend/src/routing-example.yaml --check
+bin/alertforge trace-routes --policy frontend/src/routing-example.yaml \
+  --from 2026-01-01T10:00:00Z --to 2026-01-01T12:00:00Z
+```
+
+See [routing policies and virtual time](docs/routing.md).
+
+### Persist notification decisions
+
+Add the following to the server configuration when running from the repository root:
+
+```yaml
+notifications:
+  policy_file: frontend/src/routing-example.yaml
+  mode: test
+```
+
+Restart and open [Notifications](http://127.0.0.1:9093/ui/notifications).
+`test` dispatches to a local sink only. The default `shadow` mode records
+decisions without dispatch. Omit the section to disable planning.
+For live delivery, set `mode: live` and supply `receivers_file` with
+Alertmanager receiver definitions. See [configuration, examples and retry
+semantics](docs/notifications.md).
+
+### Silences, inhibition and schedules
+
+Open [Silences](http://127.0.0.1:9093/ui/silences) to review revisions or
+set a temporary mute. Configure `auth.silences` separately for operators.
+For recurring windows and inhibition, set `notifications.suppression_file`
+to [this example](examples/rules/suppression.yaml). Alerts and incidents
+remain visible with reasons. See [suppression semantics](docs/suppression.md).
 
 ### Local monitoring demo
 

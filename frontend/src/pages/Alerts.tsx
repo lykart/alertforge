@@ -4,11 +4,12 @@ import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from '@tan
 import { ChevronRight, Clock3, Search, SlidersHorizontal, X } from 'lucide-react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { api, unwrap, type Alert } from '../api'
+import { Muted } from '../components/Suppression'
 import { alertName, button, Feedback, Heading, HistoryNotice, Pager, panel, Severity, Status, Timestamp, usePaging } from './shared'
 
 const statuses: Alert['status'][] = ['firing', 'resolved', 'expired', 'superseded']
 const field = 'block min-h-9 w-full min-w-0 rounded-md border border-input bg-card px-2 py-1.5 text-sm text-foreground'
-const names = new Map([['status', 'Status'], ['source', 'Source'], ['from', 'From'], ['to', 'Before'], ['label', 'Label']])
+const names = new Map([['status', 'Status'], ['muted', 'Muted'], ['source', 'Source'], ['from', 'From'], ['to', 'Before'], ['label', 'Label']])
 
 function Filters() {
   const [params, setParams] = useSearchParams()
@@ -19,6 +20,14 @@ function Filters() {
   const active = [...params].filter(([key, value]) => names.has(key) && value)
   const advanced = new URLSearchParams(params)
   advanced.delete('status')
+  advanced.delete('muted')
+
+  function select(key: string, value: string) {
+    const next = new URLSearchParams(params)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    update(next)
+  }
 
   function update(next: URLSearchParams) {
     setError('')
@@ -40,8 +49,10 @@ function Filters() {
       return
     }
     const next = new URLSearchParams()
-    const status = params.get('status')
-    if (status) next.set('status', status)
+    for (const key of ['status', 'muted']) {
+      const current = params.get(key)
+      if (current) next.set(key, current)
+    }
     for (const key of ['source', 'from', 'to']) {
       if (value(key)) next.set(key, value(key))
     }
@@ -55,12 +66,15 @@ function Filters() {
     <section aria-label="Alert filters" className={`${panel} @container p-2`}>
       <div className="flex flex-wrap items-center gap-2">
         <select aria-label="Status" name="status" value={params.get('status') ?? ''} className={`${field} max-w-40 flex-1`}
-          onChange={event => {
-            if (event.target.value) advanced.set('status', event.target.value)
-            update(advanced)
-          }}>
+          onChange={event => select('status', event.target.value)}>
           <option value="">All statuses</option>
           {statuses.map(status => <option value={status} key={status}>{status[0].toUpperCase() + status.slice(1)}</option>)}
+        </select>
+        <select aria-label="Suppression" value={params.get('muted') ?? ''} className={`${field} max-w-40 flex-1`}
+          onChange={event => select('muted', event.target.value)}>
+          <option value="">All alerts</option>
+          <option value="true">Muted</option>
+          <option value="false">Not muted</option>
         </select>
         <button ref={toggle} type="button" className={button} aria-controls="alert-filters" aria-expanded={open}
           onClick={() => setOpen(!open)}>
@@ -123,6 +137,7 @@ function AlertLink({ alert }: { alert: Alert }) {
     <Link to={`/alerts/${alert.id}`} state={{ search: location.search, listCursors: location.state?.cursors }}
       className="block rounded-sm text-xs text-muted-foreground wrap-anywhere after:absolute after:inset-0 hover:underline">
       <span className="line-clamp-2 text-[13px] leading-5 font-semibold text-foreground">{alertName(alert)}</span>
+      {alert.status === 'firing' && <Muted id={alert.id} />}
       {target && <span className="line-clamp-2">{target}</span>}
       {summary && summary !== target && <span className="line-clamp-1">{summary}</span>}
       <span className="block @4xl:hidden">{alert.sourceId}</span>
@@ -210,6 +225,7 @@ export function Alerts() {
   const query = {
     ...paging.query,
     status: (params.get('status') || undefined) as Alert['status'] | undefined,
+    muted: params.has('muted') ? params.get('muted') === 'true' : undefined,
     source: params.get('source') || undefined,
     label: label.length ? label : undefined,
     from: params.get('from') ? `${params.get('from')}:00Z` : undefined,

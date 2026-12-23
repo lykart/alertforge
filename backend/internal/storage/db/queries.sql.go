@@ -108,6 +108,17 @@ func (q *Queries) Buffer(ctx context.Context) (BufferRow, error) {
 	return i, err
 }
 
+const countPlannedSilences = `-- name: CountPlannedSilences :one
+SELECT COUNT(*) FROM silence_revisions WHERE is_latest AND NOT expired AND end_ns > $1
+`
+
+func (q *Queries) CountPlannedSilences(ctx context.Context, endNs int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPlannedSilences, endNs)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const due = `-- name: Due :many
 SELECT snapshot FROM alert_state WHERE deadline_ns <= $1 ORDER BY deadline_ns, fingerprint LIMIT $2
 `
@@ -138,6 +149,28 @@ func (q *Queries) Due(ctx context.Context, arg DueParams) ([]string, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const dueNotification = `-- name: DueNotification :one
+SELECT seq, id, group_id, status, updated_ns, due_ns, attempts, snapshot, size_bytes FROM notifications WHERE due_ns <= $1 AND status IN ('pending', 'retry', 'sending')
+ORDER BY due_ns, seq LIMIT 1
+`
+
+func (q *Queries) DueNotification(ctx context.Context, dueNs int64) (Notification, error) {
+	row := q.db.QueryRowContext(ctx, dueNotification, dueNs)
+	var i Notification
+	err := row.Scan(
+		&i.Seq,
+		&i.ID,
+		&i.GroupID,
+		&i.Status,
+		&i.UpdatedNs,
+		&i.DueNs,
+		&i.Attempts,
+		&i.Snapshot,
+		&i.SizeBytes,
+	)
+	return i, err
 }
 
 const enqueue = `-- name: Enqueue :exec
@@ -176,6 +209,75 @@ func (q *Queries) Historical(ctx context.Context, arg HistoricalParams) (Histori
 	return i, err
 }
 
+const insertNotification = `-- name: InsertNotification :exec
+INSERT INTO notifications (seq, id, group_id, status, updated_ns, due_ns, snapshot, size_bytes)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING
+`
+
+type InsertNotificationParams struct {
+	Seq       int64
+	ID        string
+	GroupID   string
+	Status    string
+	UpdatedNs int64
+	DueNs     int64
+	Snapshot  string
+	SizeBytes int64
+}
+
+func (q *Queries) InsertNotification(ctx context.Context, arg InsertNotificationParams) error {
+	_, err := q.db.ExecContext(ctx, insertNotification,
+		arg.Seq,
+		arg.ID,
+		arg.GroupID,
+		arg.Status,
+		arg.UpdatedNs,
+		arg.DueNs,
+		arg.Snapshot,
+		arg.SizeBytes,
+	)
+	return err
+}
+
+const insertSilence = `-- name: InsertSilence :exec
+INSERT INTO silence_revisions (id, revision, expired, end_ns, snapshot)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type InsertSilenceParams struct {
+	ID       string
+	Revision int64
+	Expired  bool
+	EndNs    int64
+	Snapshot string
+}
+
+func (q *Queries) InsertSilence(ctx context.Context, arg InsertSilenceParams) error {
+	_, err := q.db.ExecContext(ctx, insertSilence,
+		arg.ID,
+		arg.Revision,
+		arg.Expired,
+		arg.EndNs,
+		arg.Snapshot,
+	)
+	return err
+}
+
+const invalidateNotifications = `-- name: InvalidateNotifications :exec
+UPDATE notifications SET status = 'obsolete', updated_ns = $1
+WHERE group_id = $2 AND status IN ('pending', 'retry', 'sending')
+`
+
+type InvalidateNotificationsParams struct {
+	UpdatedNs int64
+	GroupID   string
+}
+
+func (q *Queries) InvalidateNotifications(ctx context.Context, arg InvalidateNotificationsParams) error {
+	_, err := q.db.ExecContext(ctx, invalidateNotifications, arg.UpdatedNs, arg.GroupID)
+	return err
+}
+
 const nextDecision = `-- name: NextDecision :one
 UPDATE storage_meta SET last_decision = last_decision + 1 WHERE singleton = 1 RETURNING last_decision
 `
@@ -187,6 +289,17 @@ func (q *Queries) NextDecision(ctx context.Context) (int64, error) {
 	return last_decision, err
 }
 
+const nextNotification = `-- name: NextNotification :one
+UPDATE storage_meta SET last_notification = last_notification + 1 WHERE singleton = 1 RETURNING last_notification
+`
+
+func (q *Queries) NextNotification(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, nextNotification)
+	var last_notification int64
+	err := row.Scan(&last_notification)
+	return last_notification, err
+}
+
 const nextSequence = `-- name: NextSequence :one
 UPDATE storage_meta SET last_sequence = last_sequence + 1 WHERE singleton = 1 RETURNING last_sequence
 `
@@ -196,6 +309,67 @@ func (q *Queries) NextSequence(ctx context.Context) (int64, error) {
 	var last_sequence int64
 	err := row.Scan(&last_sequence)
 	return last_sequence, err
+}
+
+const notificationUsage = `-- name: NotificationUsage :one
+SELECT COUNT(*) AS jobs, CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS bytes
+FROM notifications WHERE status IN ('pending', 'retry', 'sending')
+`
+
+type NotificationUsageRow struct {
+	Jobs  int64
+	Bytes int64
+}
+
+func (q *Queries) NotificationUsage(ctx context.Context) (NotificationUsageRow, error) {
+	row := q.db.QueryRowContext(ctx, notificationUsage)
+	var i NotificationUsageRow
+	err := row.Scan(&i.Jobs, &i.Bytes)
+	return i, err
+}
+
+const notifications = `-- name: Notifications :many
+SELECT seq, id, group_id, status, updated_ns, due_ns, attempts, snapshot, size_bytes FROM notifications WHERE seq <= $1 AND (status = $2 OR $2 = '')
+ORDER BY seq DESC LIMIT $3
+`
+
+type NotificationsParams struct {
+	Seq    int64
+	Status string
+	Limit  int32
+}
+
+func (q *Queries) Notifications(ctx context.Context, arg NotificationsParams) ([]Notification, error) {
+	rows, err := q.db.QueryContext(ctx, notifications, arg.Seq, arg.Status, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Notification
+	for rows.Next() {
+		var i Notification
+		if err := rows.Scan(
+			&i.Seq,
+			&i.ID,
+			&i.GroupID,
+			&i.Status,
+			&i.UpdatedNs,
+			&i.DueNs,
+			&i.Attempts,
+			&i.Snapshot,
+			&i.SizeBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const openIncidentBytes = `-- name: OpenIncidentBytes :one
@@ -227,6 +401,34 @@ func (q *Queries) Pending(ctx context.Context, limit int32) ([]HistoryOutbox, er
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const plannedSilences = `-- name: PlannedSilences :many
+SELECT snapshot FROM silence_revisions WHERE is_latest AND NOT expired AND end_ns > $1
+ORDER BY end_ns DESC, id
+`
+
+func (q *Queries) PlannedSilences(ctx context.Context, endNs int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, plannedSilences, endNs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var snapshot string
+		if err := rows.Scan(&snapshot); err != nil {
+			return nil, err
+		}
+		items = append(items, snapshot)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -293,6 +495,27 @@ func (q *Queries) PruneIdentity(ctx context.Context, fingerprint string) error {
 	return err
 }
 
+const pruneNotifications = `-- name: PruneNotifications :execrows
+DELETE FROM notifications WHERE seq IN (
+    SELECT n.seq FROM notifications n WHERE n.updated_ns < $1
+    AND n.status IN ('shadow', 'delivered', 'failed', 'obsolete')
+    ORDER BY n.updated_ns, n.seq LIMIT $2
+)
+`
+
+type PruneNotificationsParams struct {
+	UpdatedNs int64
+	Limit     int32
+}
+
+func (q *Queries) PruneNotifications(ctx context.Context, arg PruneNotificationsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneNotifications, arg.UpdatedNs, arg.Limit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const pruneOccurrence = `-- name: PruneOccurrence :one
 DELETE FROM alert_occurrences WHERE id = $1 RETURNING fingerprint
 `
@@ -354,6 +577,103 @@ func (q *Queries) RecordGap(ctx context.Context, firstGapNs sql.NullInt64) error
 	return err
 }
 
+const resetNotifications = `-- name: ResetNotifications :exec
+UPDATE notifications SET status = 'obsolete', updated_ns = $1
+WHERE status IN ('pending', 'retry', 'sending')
+`
+
+func (q *Queries) ResetNotifications(ctx context.Context, updatedNs int64) error {
+	_, err := q.db.ExecContext(ctx, resetNotifications, updatedNs)
+	return err
+}
+
+const routingAlerts = `-- name: RoutingAlerts :many
+SELECT snapshot FROM alert_state WHERE deadline_ns > $1 ORDER BY fingerprint LIMIT 10001
+`
+
+func (q *Queries) RoutingAlerts(ctx context.Context, deadlineNs sql.NullInt64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, routingAlerts, deadlineNs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var snapshot string
+		if err := rows.Scan(&snapshot); err != nil {
+			return nil, err
+		}
+		items = append(items, snapshot)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const routingCheckpoint = `-- name: RoutingCheckpoint :one
+SELECT snapshot, next_ns, suppression_ns FROM notification_checkpoint WHERE singleton = 1
+`
+
+type RoutingCheckpointRow struct {
+	Snapshot      string
+	NextNs        int64
+	SuppressionNs int64
+}
+
+func (q *Queries) RoutingCheckpoint(ctx context.Context) (RoutingCheckpointRow, error) {
+	row := q.db.QueryRowContext(ctx, routingCheckpoint)
+	var i RoutingCheckpointRow
+	err := row.Scan(&i.Snapshot, &i.NextNs, &i.SuppressionNs)
+	return i, err
+}
+
+const routingDue = `-- name: RoutingDue :one
+SELECT EXISTS(SELECT 1 FROM notification_checkpoint WHERE singleton = 1 AND next_ns <> 0 AND next_ns <= $1)
+`
+
+func (q *Queries) RoutingDue(ctx context.Context, nextNs int64) (bool, error) {
+	row := q.db.QueryRowContext(ctx, routingDue, nextNs)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const routingIncidents = `-- name: RoutingIncidents :many
+SELECT seq, snapshot FROM incident_decisions WHERE is_latest AND state <> 'resolved' ORDER BY seq LIMIT 10001
+`
+
+type RoutingIncidentsRow struct {
+	Seq      int64
+	Snapshot string
+}
+
+func (q *Queries) RoutingIncidents(ctx context.Context) ([]RoutingIncidentsRow, error) {
+	rows, err := q.db.QueryContext(ctx, routingIncidents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RoutingIncidentsRow
+	for rows.Next() {
+		var i RoutingIncidentsRow
+		if err := rows.Scan(&i.Seq, &i.Snapshot); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const saveIdentity = `-- name: SaveIdentity :exec
 INSERT INTO alert_identities (fingerprint, source_id, labels) VALUES ($1, $2, $3)
 ON CONFLICT (fingerprint) DO NOTHING
@@ -398,6 +718,22 @@ func (q *Queries) SaveOccurrence(ctx context.Context, arg SaveOccurrenceParams) 
 	return result.RowsAffected()
 }
 
+const saveRoutingCheckpoint = `-- name: SaveRoutingCheckpoint :exec
+INSERT INTO notification_checkpoint (singleton, snapshot, next_ns, suppression_ns) VALUES (1, $1, $2, $3)
+ON CONFLICT (singleton) DO UPDATE SET snapshot = excluded.snapshot, next_ns = excluded.next_ns, suppression_ns = excluded.suppression_ns
+`
+
+type SaveRoutingCheckpointParams struct {
+	Snapshot      string
+	NextNs        int64
+	SuppressionNs int64
+}
+
+func (q *Queries) SaveRoutingCheckpoint(ctx context.Context, arg SaveRoutingCheckpointParams) error {
+	_, err := q.db.ExecContext(ctx, saveRoutingCheckpoint, arg.Snapshot, arg.NextNs, arg.SuppressionNs)
+	return err
+}
+
 const saveState = `-- name: SaveState :exec
 INSERT INTO alert_state (fingerprint, deadline_ns, snapshot) VALUES ($1, $2, $3)
 ON CONFLICT (fingerprint) DO UPDATE SET deadline_ns = excluded.deadline_ns, snapshot = excluded.snapshot
@@ -412,6 +748,99 @@ type SaveStateParams struct {
 func (q *Queries) SaveState(ctx context.Context, arg SaveStateParams) error {
 	_, err := q.db.ExecContext(ctx, saveState, arg.Fingerprint, arg.DeadlineNs, arg.Snapshot)
 	return err
+}
+
+const sendingNotification = `-- name: SendingNotification :one
+SELECT seq, id, group_id, status, updated_ns, due_ns, attempts, snapshot, size_bytes FROM notifications WHERE id = $1 AND status = 'sending' AND attempts = $2
+`
+
+type SendingNotificationParams struct {
+	ID       string
+	Attempts int32
+}
+
+func (q *Queries) SendingNotification(ctx context.Context, arg SendingNotificationParams) (Notification, error) {
+	row := q.db.QueryRowContext(ctx, sendingNotification, arg.ID, arg.Attempts)
+	var i Notification
+	err := row.Scan(
+		&i.Seq,
+		&i.ID,
+		&i.GroupID,
+		&i.Status,
+		&i.UpdatedNs,
+		&i.DueNs,
+		&i.Attempts,
+		&i.Snapshot,
+		&i.SizeBytes,
+	)
+	return i, err
+}
+
+const silenceAudit = `-- name: SilenceAudit :many
+SELECT snapshot FROM silence_revisions WHERE id = $1 ORDER BY revision DESC LIMIT 500
+`
+
+func (q *Queries) SilenceAudit(ctx context.Context, id string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, silenceAudit, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var snapshot string
+		if err := rows.Scan(&snapshot); err != nil {
+			return nil, err
+		}
+		items = append(items, snapshot)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const silenceHead = `-- name: SilenceHead :one
+SELECT snapshot FROM silence_revisions WHERE id = $1 AND is_latest
+`
+
+func (q *Queries) SilenceHead(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRowContext(ctx, silenceHead, id)
+	var snapshot string
+	err := row.Scan(&snapshot)
+	return snapshot, err
+}
+
+const silenceHeads = `-- name: SilenceHeads :many
+SELECT snapshot FROM silence_revisions WHERE is_latest
+ORDER BY CASE WHEN NOT expired AND end_ns > $1 THEN 0 ELSE 1 END, end_ns DESC, id
+LIMIT 500
+`
+
+func (q *Queries) SilenceHeads(ctx context.Context, endNs int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, silenceHeads, endNs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var snapshot string
+		if err := rows.Scan(&snapshot); err != nil {
+			return nil, err
+		}
+		items = append(items, snapshot)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const state = `-- name: State :one
@@ -432,6 +861,34 @@ UPDATE incident_decisions SET is_latest = FALSE WHERE incident_id = $1 AND is_la
 func (q *Queries) SupersedeDecision(ctx context.Context, incidentID string) error {
 	_, err := q.db.ExecContext(ctx, supersedeDecision, incidentID)
 	return err
+}
+
+const supersedeSilence = `-- name: SupersedeSilence :execrows
+UPDATE silence_revisions SET is_latest = FALSE WHERE id = $1 AND revision = $2 AND is_latest
+`
+
+type SupersedeSilenceParams struct {
+	ID       string
+	Revision int64
+}
+
+func (q *Queries) SupersedeSilence(ctx context.Context, arg SupersedeSilenceParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, supersedeSilence, arg.ID, arg.Revision)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const suppressionDue = `-- name: SuppressionDue :one
+SELECT EXISTS(SELECT 1 FROM notification_checkpoint WHERE singleton = 1 AND suppression_ns <> 0 AND suppression_ns <= $1)
+`
+
+func (q *Queries) SuppressionDue(ctx context.Context, suppressionNs int64) (bool, error) {
+	row := q.db.QueryRowContext(ctx, suppressionDue, suppressionNs)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const timeline = `-- name: Timeline :many
@@ -487,4 +944,30 @@ func (q *Queries) Timeline(ctx context.Context, arg TimelineParams) ([]TimelineR
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateNotification = `-- name: UpdateNotification :exec
+UPDATE notifications SET status = $1, updated_ns = $2, due_ns = $3, attempts = $4, snapshot = $5
+WHERE seq = $6
+`
+
+type UpdateNotificationParams struct {
+	Status    string
+	UpdatedNs int64
+	DueNs     int64
+	Attempts  int32
+	Snapshot  string
+	Seq       int64
+}
+
+func (q *Queries) UpdateNotification(ctx context.Context, arg UpdateNotificationParams) error {
+	_, err := q.db.ExecContext(ctx, updateNotification,
+		arg.Status,
+		arg.UpdatedNs,
+		arg.DueNs,
+		arg.Attempts,
+		arg.Snapshot,
+		arg.Seq,
+	)
+	return err
 }

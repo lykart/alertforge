@@ -1,0 +1,100 @@
+package suppression
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+type Matcher struct {
+	Name  string `json:"name" yaml:"name"`
+	Op    string `json:"op" yaml:"op"`
+	Value string `json:"value" yaml:"value"`
+}
+
+type Silence struct {
+	ID        string    `json:"id"`
+	Revision  int64     `json:"revision"`
+	Matchers  []Matcher `json:"matchers"`
+	StartsAt  time.Time `json:"startsAt"`
+	EndsAt    time.Time `json:"endsAt"`
+	Comment   string    `json:"comment"`
+	Actor     string    `json:"actor"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	ExpiredAt time.Time `json:"expiredAt,omitzero"`
+	Status    string    `json:"status"`
+}
+
+func (s Silence) State(at time.Time) string {
+	if !at.Before(s.EndsAt) || !s.ExpiredAt.IsZero() && !at.Before(s.ExpiredAt) {
+		return "expired"
+	}
+	if at.Before(s.StartsAt) {
+		return "pending"
+	}
+	return "active"
+}
+
+type compiledMatcher struct {
+	Matcher
+	re *regexp.Regexp
+}
+type Matchers []compiledMatcher
+
+func Compile(spec []Matcher) (Matchers, error) {
+	if len(spec) == 0 || len(spec) > 16 {
+		return nil, errors.New("expected 1 to 16 matchers")
+	}
+	out := make(Matchers, len(spec))
+	for i, m := range spec {
+		if strings.TrimSpace(m.Name) == "" || len(m.Name) > 256 || len(m.Value) > 512 || !utf8.ValidString(m.Name) || !utf8.ValidString(m.Value) || strings.ContainsAny(m.Name, "\x00\r\n") || strings.ContainsRune(m.Value, 0) {
+			return nil, errors.New("invalid matcher name or value")
+		}
+		out[i].Matcher = m
+		switch m.Op {
+		case "=", "!=":
+		case "=~", "!~":
+			re, err := regexp.Compile("^(?s:" + m.Value + ")$")
+			if err != nil {
+				return nil, errors.New("invalid matcher regular expression")
+			}
+			out[i].re = re
+		default:
+			return nil, errors.New("invalid matcher operator")
+		}
+	}
+	return out, nil
+}
+
+func (ms Matchers) Matches(labels map[string]string) bool {
+	for _, m := range ms {
+		v := labels[m.Name]
+		yes := v == m.Value
+		if m.re != nil {
+			yes = m.re.MatchString(v)
+		}
+		if yes == (m.Op == "!=" || m.Op == "!~") {
+			return false
+		}
+	}
+	return true
+}
+
+func Validate(s Silence) error {
+	if s.StartsAt.IsZero() || !s.EndsAt.After(s.StartsAt) || !time.Unix(0, s.StartsAt.UnixNano()).Equal(s.StartsAt) || !time.Unix(0, s.EndsAt.UnixNano()).Equal(s.EndsAt) {
+		return errors.New("invalid silence interval")
+	}
+	if strings.TrimSpace(s.Comment) == "" || len(s.Comment) > 1024 || !utf8.ValidString(s.Comment) || strings.ContainsRune(s.Comment, 0) {
+		return errors.New("invalid silence comment")
+	}
+	ms, err := Compile(s.Matchers)
+	if err != nil {
+		return err
+	}
+	if ms.Matches(nil) {
+		return errors.New("at least one matcher must reject an empty label")
+	}
+	return nil
+}

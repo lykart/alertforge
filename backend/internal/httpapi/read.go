@@ -13,14 +13,18 @@ import (
 	"github.com/lykart/alertforge/internal/auth"
 	"github.com/lykart/alertforge/internal/correlation"
 	"github.com/lykart/alertforge/internal/history"
+	"github.com/lykart/alertforge/internal/notification"
 	"github.com/lykart/alertforge/internal/replay"
+	"github.com/lykart/alertforge/internal/routing"
 	"github.com/lykart/alertforge/internal/storage"
 )
 
 type reader interface {
-	replay.Reader
+	routing.Reader
 	correlation.Reader
 	Incidents(context.Context, string, int64, int) ([]storage.Decision, error)
+	Notifications(context.Context, string, int64, int) ([]notification.Job, error)
+	Suppression(context.Context) (storage.SuppressionView, error)
 	IncidentDecisions(context.Context, string, int64, int) ([]storage.Decision, error)
 	Overview(context.Context, time.Time, time.Duration, bool) (storage.Overview, error)
 	List(context.Context, storage.Filter) ([]storage.Record, error)
@@ -91,6 +95,29 @@ func readHandler(store reader, policy *auth.Policy, version string) http.Handler
 			_ = json.NewEncoder(w).Encode(result)
 			return
 		}
+		if r.Pattern == suppressionRoute {
+			view, err := store.Suppression(ctx)
+			if err != nil {
+				http.Error(w, "State unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(view)
+			return
+		}
+		if r.Pattern == notificationsRoute {
+			data, err := store.Notifications(ctx, q.state, q.sequence, q.limit+1)
+			for i := range data {
+				if data[i].History == nil {
+					data[i].History = []notification.Attempt{}
+				}
+				if data[i].Subjects == nil {
+					data[i].Subjects = []notification.Subject{}
+				}
+			}
+			writeStatePage(w, q, data, err, func(j notification.Job) int64 { return j.Sequence })
+			return
+		}
 		if r.Pattern == incidentsRoute || r.Pattern == incidentRoute {
 			writeIncidents(ctx, w, store, q)
 			return
@@ -138,10 +165,10 @@ func readHandler(store reader, policy *auth.Policy, version string) http.Handler
 		w.WriteHeader(code)
 		_ = json.NewEncoder(w).Encode(resp)
 	}))
-	for _, pattern := range []string{listRoute, detailRoute, timelineRoute, sourcesRoute, systemRoute, replayRoute, overviewRoute, incidentsRoute, incidentRoute} {
+	for _, pattern := range []string{listRoute, detailRoute, timelineRoute, sourcesRoute, systemRoute, replayRoute, overviewRoute, incidentsRoute, incidentRoute, notificationsRoute, suppressionRoute} {
 		mux.Handle(pattern, read)
 	}
-	for _, pattern := range []string{validateRulesRoute, importRulesRoute, compareRulesRoute, correlationRoute} {
+	for _, pattern := range []string{validateRulesRoute, importRulesRoute, compareRulesRoute, correlationRoute, traceRoute} {
 		mux.Handle(pattern, read)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,16 +178,22 @@ func readHandler(store reader, policy *auth.Policy, version string) http.Handler
 }
 
 func writeIncidents(ctx context.Context, w http.ResponseWriter, s reader, q readQuery) {
-	var page struct {
-		Data []storage.Decision `json:"data"`
-		Next int64              `json:"next,omitempty"`
-	}
+	var data []storage.Decision
 	var err error
 	if q.id == "" {
-		page.Data, err = s.Incidents(ctx, q.state, q.sequence, q.limit+1)
+		data, err = s.Incidents(ctx, q.state, q.sequence, q.limit+1)
 	} else {
-		page.Data, err = s.IncidentDecisions(ctx, q.id, q.sequence, q.limit+1)
+		data, err = s.IncidentDecisions(ctx, q.id, q.sequence, q.limit+1)
 	}
+	writeStatePage(w, q, data, err, func(d storage.Decision) int64 { return d.Sequence })
+}
+
+func writeStatePage[T any](w http.ResponseWriter, q readQuery, data []T, err error, sequence func(T) int64) {
+	var page struct {
+		Data []T   `json:"data"`
+		Next int64 `json:"next,omitempty"`
+	}
+	page.Data = data
 	if err != nil {
 		http.Error(w, "State unavailable", http.StatusServiceUnavailable)
 		return
@@ -170,11 +203,11 @@ func writeIncidents(ctx context.Context, w http.ResponseWriter, s reader, q read
 		return
 	}
 	if page.Data == nil {
-		page.Data = []storage.Decision{}
+		page.Data = []T{}
 	}
 	if len(page.Data) > q.limit {
 		page.Data = page.Data[:q.limit]
-		page.Next = page.Data[q.limit-1].Sequence
+		page.Next = sequence(page.Data[q.limit-1])
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(page)

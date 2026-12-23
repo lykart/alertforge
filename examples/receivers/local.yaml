@@ -1,0 +1,22 @@
+route:
+  receiver: triage
+receivers:
+  - name: oncall
+    telegram_configs:
+      - api_url: http://receiver:8080
+        bot_token: "123:synthetic"
+        chat_id: 1
+        message: '{{ .Status }}: {{ .CommonLabels.alertname }}'
+        send_resolved: true
+    webhook_configs:
+      - url: http://receiver:8080/notify
+        send_resolved: true
+  - name: triage
+    webhook_configs:
+      - url: http://receiver:8080/notify
+  - name: operations
+    webhook_configs:
+      - url: http://receiver:8080/notify
+  - name: duty-lead
+    webhook_configs:
+      - url: http://receiver:8080/notify

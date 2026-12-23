@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
-  title: AlertForge Read API
+  title: AlertForge API
   version: 0.1.0
   description: |
     Read access to alert occurrences, their timelines, known sources and system status.
     The `auth.api` policy selects Basic authentication, Bearer authentication,
     or anonymous access. If `auth.api` is omitted, the API inherits `auth.default`.
-    If neither is configured, these routes are disabled.
+    If neither is configured, read routes are disabled. Silence writes require
+    a separate explicit `auth.silences` policy and `X-AlertForge-Write: 1`.
 
     Alert history contains significant snapshots. Unchanged heartbeat updates
     can renew a lease and advance the revision in current state without
@@ -17,6 +18,152 @@ security:
   - bearerAuth: []
   - {}
 paths:
+  /api/v1/suppression:
+    get:
+      operationId: suppressionState
+      summary: Current policy and reasons by occurrence or incident ID at the last planning pass
+      responses:
+        '200':
+          description: State snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, muted]
+                properties:
+                  enabled: {type: boolean}
+                  muted:
+                    type: object
+                    additionalProperties: {type: array, items: {type: string}}
+                  policy:
+                    type: object
+                    properties:
+                      inhibitRules:
+                        type: array
+                        nullable: true
+                        items:
+                          type: object
+                          required: [name, sourceMatchers, targetMatchers]
+                          properties:
+                            name: {type: string}
+                            equal: {type: array, nullable: true, items: {type: string}}
+                            sourceMatchers: {$ref: '#/components/schemas/Matchers'}
+                            targetMatchers: {$ref: '#/components/schemas/Matchers'}
+                      schedules:
+                        type: array
+                        nullable: true
+                        items:
+                          type: object
+                          required: [name, matchers, start, end, location, mode]
+                          properties:
+                            name: {type: string}
+                            matchers: {$ref: '#/components/schemas/Matchers'}
+                            weekdays: {type: array, nullable: true, items: {type: string}}
+                            location: {type: string}
+                            start: {type: string}
+                            end: {type: string}
+                            mode: {type: string, enum: [mute, active, repeat]}
+                            repeatInterval: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: State unavailable}
+  /api/v1/silences:
+    get:
+      operationId: listSilences
+      responses:
+        '200': {$ref: '#/components/responses/SilenceList'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    post:
+      operationId: saveSilence
+      parameters:
+        - $ref: '#/components/parameters/WriteHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SilenceInput'}
+      responses:
+        '200': {$ref: '#/components/responses/SilenceSaved'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Write denied}
+        '409': {description: Revision conflict}
+  /api/v1/silences/{id}:
+    get:
+      operationId: silenceHistory
+      parameters:
+        - $ref: '#/components/parameters/SilenceId'
+      responses:
+        '200': {$ref: '#/components/responses/SilenceList'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: Unknown silence}
+  /api/v1/silences/{id}/expire:
+    post:
+      operationId: expireSilence
+      parameters:
+        - $ref: '#/components/parameters/SilenceId'
+        - $ref: '#/components/parameters/WriteHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision: {type: integer, minimum: 1}
+      responses:
+        '200': {$ref: '#/components/responses/SilenceSaved'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Write denied}
+        '409': {description: Revision conflict}
+  /api/v1/notifications:
+    get:
+      operationId: listNotifications
+      summary: Notification decisions and delivery attempts in descending sequence order
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/AfterDecision'
+        - name: status
+          in: query
+          schema: {$ref: '#/components/schemas/NotificationStatus'}
+      responses:
+        '200':
+          description: Jobs from State. Test deliveries refer only to the local sink.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotificationPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: State unavailable or busy}
+  /api/v1/routing/trace:
+    post:
+      operationId: traceRoutes
+      summary: Simulate an ordered routing policy on recorded alerts and incident decisions
+      description: Timers start at the inclusive lower bound. No delivery or state changes.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          required: true
+          schema: {type: string, format: date-time}
+      requestBody:
+        $ref: '#/components/requestBodies/Document'
+      responses:
+        '200':
+          description: Simulated decisions in virtual time order.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RoutingTrace'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request, recording or trace limit exceeded}
+        '415': {description: Expected application/json}
+        '422': {$ref: '#/components/responses/RuleError'}
+        '503': {description: Unavailable, busy or deadline exceeded}
   /api/v1/incidents:
     get:
       operationId: listIncidents
@@ -277,6 +424,10 @@ paths:
           in: query
           schema:
             $ref: '#/components/schemas/AlertStatus'
+        - name: muted
+          in: query
+          description: Match current suppression. Only firing occurrences can be muted.
+          schema: {type: boolean}
         - name: from
           in: query
           description: Inclusive lower bound on `startsAt`.
@@ -411,6 +562,16 @@ components:
       type: http
       scheme: bearer
   parameters:
+    WriteHeader:
+      name: X-AlertForge-Write
+      in: header
+      required: true
+      schema: {type: string, enum: ['1']}
+    SilenceId:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
     AfterDecision:
       name: after
       in: query
@@ -443,6 +604,21 @@ components:
         type: string
         minLength: 1
   responses:
+    SilenceList:
+      description: Current and pending silences first, then expired; individual revision histories are newest first
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data, writable]
+            properties:
+              data: {type: array, items: {$ref: '#/components/schemas/Silence'}}
+              writable: {type: boolean}
+    SilenceSaved:
+      description: Committed revision
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Silence'}
     IncidentPage:
       description: Decisions from State, including the last contributing members during recovery.
       content:
@@ -488,6 +664,119 @@ components:
           schema:
             type: string
   schemas:
+    SilenceInput:
+      type: object
+      required: [matchers, startsAt, endsAt, comment]
+      properties:
+        id: {type: string}
+        revision: {type: integer}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time}
+        comment: {type: string, maxLength: 1024}
+        matchers: {$ref: '#/components/schemas/Matchers'}
+    Matchers:
+      type: array
+      minItems: 1
+      maxItems: 16
+      items:
+        type: object
+        required: [name, op, value]
+        properties:
+          name: {type: string}
+          op: {type: string, enum: ['=', '!=', '=~', '!~']}
+          value: {type: string}
+    Silence:
+      allOf:
+        - $ref: '#/components/schemas/SilenceInput'
+        - type: object
+          required: [id, revision, actor, updatedAt, status]
+          properties:
+            id: {type: string}
+            revision: {type: integer}
+            actor: {type: string}
+            updatedAt: {type: string, format: date-time}
+            expiredAt: {type: string, format: date-time}
+            status: {type: string, enum: [pending, active, expired]}
+    NotificationStatus:
+      type: string
+      enum: [shadow, pending, sending, retry, delivered, failed, obsolete]
+    NotificationPage:
+      type: object
+      required: [data]
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/NotificationJob'}}
+        next: {type: integer}
+    NotificationJob:
+      type: object
+      required: [sequence, id, version, groupId, route, receiver, target, action, reason, mode, status, createdAt, updatedAt, attempts, history, subjects]
+      properties:
+        sequence: {type: integer}
+        id: {type: string}
+        version: {type: string}
+        groupId: {type: string}
+        route: {type: string}
+        receiver: {type: string}
+        integration: {type: string, description: Integration type and zero-based index for live delivery.}
+        target: {type: string}
+        action: {type: string}
+        reason: {type: string}
+        mode: {type: string}
+        status: {$ref: '#/components/schemas/NotificationStatus'}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        dueAt: {type: string, format: date-time}
+        attempts: {type: integer}
+        history:
+          type: array
+          items:
+            type: object
+            required: [number, at, outcome]
+            properties:
+              number: {type: integer}
+              at: {type: string, format: date-time}
+              outcome: {type: string}
+        subjects:
+          type: array
+          items:
+            type: object
+            required: [id, name, sourceId, sequence]
+            properties:
+              id: {type: string}
+              name: {type: string}
+              sourceId: {type: string}
+              sequence: {type: integer}
+    RoutingTrace:
+      type: object
+      required: [from, to, version, warnings, decisions]
+      properties:
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+        version: {type: string}
+        warnings: {type: array, items: {type: string}}
+        decisions:
+          type: array
+          items:
+            type: object
+            required: [at, action, reason, route, receiver, target, subjects]
+            properties:
+              at: {type: string, format: date-time}
+              action: {type: string, enum: [selected, suppressed, open, update, repeat, escalate, resolved]}
+              reason: {type: string}
+              route: {type: string}
+              receiver: {type: string}
+              target: {type: string, enum: [alert, incident]}
+              groupId: {type: string}
+              dueAt: {type: string, format: date-time}
+              subjects:
+                type: array
+                items:
+                  type: object
+                  required: [id, name, sequence, sourceId]
+                  properties:
+                    id: {type: string}
+                    name: {type: string}
+                    sequence: {type: integer}
+                    sourceId: {type: string}
     IncidentState:
       type: string
       enum: [pending, active, recovering, resolved]

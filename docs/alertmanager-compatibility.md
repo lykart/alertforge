@@ -33,15 +33,20 @@ against the pinned baseline. No row below is currently marked Verified.
 | Passive alert history | Implemented (AlertForge) | Source-scoped direct ingestion, occurrence history, timelines, retention, and Alerts, Sources and System read endpoints exist. AlertForge's [Read API](openapi.yaml) and [ingestion contract](adr/0007-ingestion.md) are separate from upstream conformance. |
 | Alert ingestion and lifecycle | Partial | Compare API v2 batches, labels and annotations (including UTF-8), fingerprint identity, generator URLs, omitted timestamps, refresh, explicit and automatic resolution, duplicate input, malformed input, and per-alert-name limits with the upstream executable. Check response codes/bodies as well as state; the current passive `POST /api/v2/alerts` is not proof of contract parity. |
 | Configuration and reload | Planned | Support `global`, `route`, `inhibit_rules`, `receivers`, `templates`, legacy `mute_time_intervals`, `time_intervals`, `tracing` and `event_recorder`. Compare defaults, inheritance, validation, paths, name/reference resolution, and reload via `POST /-/reload` and `SIGHUP`. A rejected reload must preserve the previous active configuration. |
-| Matcher semantics | Planned | Match `=`, `!=`, `=~`, `!~`, anchored regular expressions, quoting/escaping, missing and empty labels, deprecated matcher maps and baseline fallback, classic and UTF-8 strict modes. Apply the same cases across routes, inhibition, silences, receiver filters and tooling. |
+| Matcher semantics | Partial | Match `=`, `!=`, `=~`, `!~`, anchored regular expressions, quoting/escaping, missing and empty labels, deprecated matcher maps and baseline fallback, classic and UTF-8 strict modes. Apply the same cases across routes, inhibition, silences, receiver filters and tooling. |
 | Routing | Planned | Check root constraints, ordered child traversal, inheritance, fallback, `continue`, receiver selection, route labels including templates, receiver labels, `group_by` (including `...`), and active/mute interval interactions with route traversal. Compare selected routes and reasons for non-delivery. |
-| Group timing and delivery | Planned | Compare group identity, `group_wait`, `group_interval`, `repeat_interval` rounding and retention interaction, firing/resolved membership, per-integration `send_resolved`, notification-log deduplication and reset behavior. Exercise failure, retry/backoff, rate limits, restart and reload; record any outbox timing differences and their effect. |
-| Silences | Planned | Create, update, query, expire and import silences; preserve matchers, annotations, creator, comment, start/end and pending/active/expired states. Check exact expiry, overlapping silences, matching with empty labels, size and count limits, persistence and restart. |
-| Inhibition | Planned | Compare source/target matchers, `equal` labels including missing values, self-inhibition safeguards, suppression as firing sources appear and resolve, and interaction with silences and timed routes. Suppressed alerts remain visible. |
-| Calendar intervals | Planned | Test active and mute windows, local and named time zones, minute boundaries, weekdays that wrap, negative days of month, month/year ranges, leap days and DST transitions. |
-| Notification templates | Planned | Compare built-ins, file globs, overrides, alert/group/common data, `ExternalURL`, sorted labels, text versus HTML escaping, and template functions (including `now`, `addDuration`, and `join`). Check errors and rendered default/custom payloads, including typed JSON leaves. |
+| Group timing and delivery | Partial | Compare group identity, `group_wait`, `group_interval`, `repeat_interval` rounding and retention interaction, firing/resolved membership, per-integration `send_resolved`, notification-log deduplication and reset behavior. Exercise failure, retry/backoff, rate limits, restart and reload; record any outbox timing differences and their effect. |
+| Silences | Partial | [Native silences](suppression.md) support creation, updates, audit, expiry and restart. Compare upstream import, API v2, matchers, creator, comments, overlap and limits. |
+| Inhibition | Partial | Compare source/target matchers, `equal` labels including missing values, self-inhibition safeguards, suppression as firing sources appear and resolve, and interaction with silences and timed routes. Native inhibition is source-scoped. |
+| Calendar intervals | Partial | Native windows support weekdays, named zones, minute boundaries and DST. Compare upstream intervals including weekday ranges, negative days of month, month/year ranges and leap days. |
+| Notification templates | Partial | Compare built-ins, file globs, overrides, alert/group/common data, `ExternalURL`, sorted labels, text versus HTML escaping, and template functions (including `now`, `addDuration`, and `join`). Check errors and rendered default/custom payloads, including typed JSON leaves. |
 
 ## Native receivers
+
+[Live delivery](notifications.md) embeds the pinned receiver constructors.
+All 18 types have local send tests in [delivery](../backend/internal/delivery).
+The remaining cases below are release conformance targets; successful
+local delivery alone does not establish full parity.
 
 The table enumerates all 18 `Receiver` integration types in the pinned
 [schema][receiver-schema]. For every row, compare defaults and per-receiver
@@ -55,24 +60,24 @@ as well as configuration acceptance.
 
 | Receiver YAML key | Status | Representative baseline cases |
 |---|---|---|
-| Amazon SNS — `sns_configs` | Planned | Topic ARN, target ARN and phone destinations; message attributes; SigV4, credentials and role assumption with external ID. |
-| Discord — `discord_configs` | Planned | Webhook destination, content and embeds, truncation and HTTP 429 retries. |
-| Email — `email_configs` | Planned | SMTP envelope and authentication, headers, text/HTML templates, STARTTLS and implicit TLS. |
-| incident.io — `incidentio_configs` | Planned | Alert Sources v2 authentication, alert identity, statuses and templated metadata. |
-| Jira — `jira_configs` | Planned | REST v2/v3 issue creation and matching, custom fields, templated project/type, resolve/reopen transitions and OAuth2. |
-| Mattermost — `mattermost_configs` | Planned | Incoming webhook, channel overrides, attachments, props and priority. |
-| Microsoft Teams — `msteams_configs` | Planned | Legacy connector MessageCard and webhook payload defaults; use a stub even where vendor support has ended. |
-| Microsoft Teams v2 — `msteamsv2_configs` | Planned | Workflows Adaptive Card shape and inherited HTTP settings. |
-| OpsGenie — `opsgenie_configs` | Planned | Alias deduplication, responders, update and close, priority, timeout and retry behavior. |
-| PagerDuty — `pagerduty_configs` | Planned | Events v1/v2, trigger and resolve with dedup keys, details, links, images and failure categories. |
-| Pushover — `pushover_configs` | Planned | Recipient/application keys, priority, retry/expiry and message length. |
-| Rocket.Chat — `rocketchat_configs` | Planned | Token and token ID, channels, notifications and attachments/actions including `message_text`. |
-| Slack — `slack_configs` | Planned | Incoming webhook and bot-token modes, attachments/actions, message updates, threaded updates and `Retry-After`. |
-| Splunk On-Call (VictorOps) — `victorops_configs` | Planned | Routing key, message types, entity identity, state messages and custom fields. |
-| Telegram — `telegram_configs` | Planned | Bot API send-only delivery, chat ID or file, topic ID, parse modes, notification settings, visible-HTML length handling, timeout and token redaction. Interactive commands, callbacks and bot administration are outside scope. |
-| Webex — `webex_configs` | Planned | Room targeting, Markdown, Unicode truncation and `Retry-After`. |
-| Generic webhook — `webhook_configs` | Planned | Versioned grouped payload, group key, truncation, `notification_reason`, custom templated JSON, timeout and response handling; exercise third-party webhook examples without adding native receiver types. |
-| WeChat — `wechat_configs` | Planned | Token acquisition and refresh, application and recipient options, message templates and upstream error handling. |
+| Amazon SNS — `sns_configs` | Partial | Topic ARN, target ARN and phone destinations; message attributes; SigV4, credentials and role assumption with external ID. |
+| Discord — `discord_configs` | Partial | Webhook destination, content and embeds, truncation and HTTP 429 retries. |
+| Email — `email_configs` | Partial | SMTP envelope and authentication, headers, text/HTML templates, STARTTLS and implicit TLS. |
+| incident.io — `incidentio_configs` | Partial | Alert Sources v2 authentication, alert identity, statuses and templated metadata. |
+| Jira — `jira_configs` | Partial | REST v2/v3 issue creation and matching, custom fields, templated project/type, resolve/reopen transitions and OAuth2. |
+| Mattermost — `mattermost_configs` | Partial | Incoming webhook, channel overrides, attachments, props and priority. |
+| Microsoft Teams — `msteams_configs` | Partial | Legacy connector MessageCard and webhook payload defaults; use a stub even where vendor support has ended. |
+| Microsoft Teams v2 — `msteamsv2_configs` | Partial | Workflows Adaptive Card shape and inherited HTTP settings. |
+| OpsGenie — `opsgenie_configs` | Partial | Alias deduplication, responders, update and close, priority, timeout and retry behavior. |
+| PagerDuty — `pagerduty_configs` | Partial | Events v1/v2, trigger and resolve with dedup keys, details, links, images and failure categories. |
+| Pushover — `pushover_configs` | Partial | Recipient/application keys, priority, retry/expiry and message length. |
+| Rocket.Chat — `rocketchat_configs` | Partial | Token and token ID, channels, notifications and attachments/actions including `message_text`. |
+| Slack — `slack_configs` | Partial | Incoming webhook and bot-token modes, attachments/actions, message updates, threaded updates and `Retry-After`. |
+| Splunk On-Call (VictorOps) — `victorops_configs` | Partial | Routing key, message types, entity identity, state messages and custom fields. |
+| Telegram — `telegram_configs` | Partial | Bot API send-only delivery, chat ID or file, topic ID, parse modes, notification settings, visible-HTML length handling, timeout and token redaction. Interactive commands, callbacks and bot administration are outside scope. |
+| Webex — `webex_configs` | Partial | Room targeting, Markdown, Unicode truncation and `Retry-After`. |
+| Generic webhook — `webhook_configs` | Partial | Versioned grouped payload, group key, truncation, `notification_reason`, custom templated JSON, timeout and response handling; exercise third-party webhook examples without adding native receiver types. |
+| WeChat — `wechat_configs` | Partial | Token acquisition and refresh, application and recipient options, message templates and upstream error handling. |
 
 ## APIs, UI, tooling and integrations
 

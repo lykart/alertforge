@@ -27,6 +27,7 @@ type Config struct {
 }
 
 type Store struct {
+	planner        NotificationPlanner
 	state, history *sql.DB
 	maxBufferBytes int64
 	stateDir       string
@@ -43,10 +44,13 @@ type Input struct {
 }
 
 type Record struct {
-	ID         string
-	SourceID   string
-	Labels     map[string]string
-	Occurrence alert.Occurrence
+	ID             string
+	SourceID       string
+	Labels         map[string]string
+	Occurrence     alert.Occurrence
+	ChangeKind     string    `json:",omitempty"`
+	ChangeAt       time.Time `json:",omitzero"`
+	ChangeRevision uint64    `json:",omitempty"`
 }
 
 type Entry struct {
@@ -107,12 +111,16 @@ func (s *Store) Apply(ctx context.Context, batch []Input) error {
 		return errors.New("expected 1 to 1000 observations")
 	}
 	return transaction(ctx, s.state, func(q *db.Queries) error {
+		var at time.Time
 		for i, in := range batch {
 			if err := s.applyOne(ctx, q, in); err != nil {
 				return fmt.Errorf("observation %d: %w", i, err)
 			}
+			if in.Observation.ObservedAt.After(at) {
+				at = in.Observation.ObservedAt
+			}
 		}
-		return nil
+		return s.planNotifications(ctx, q, at, true)
 	})
 }
 
@@ -218,7 +226,11 @@ func (s *Store) save(ctx context.Context, q *db.Queries, e Entry) error {
 	if !validTime(o.ValidUntil) {
 		return errors.New("deadline outside Unix nanosecond range")
 	}
-	data, err := json.Marshal(e.Record)
+	state := e.Record
+	if s.planner != nil && e.Kind != string(alert.Renewed) {
+		state.ChangeKind, state.ChangeAt, state.ChangeRevision = e.Kind, e.ObservedAt, o.Revision
+	}
+	data, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
@@ -259,6 +271,9 @@ func (s *Store) Expire(ctx context.Context, now time.Time, limit int) (int, erro
 				return err
 			}
 			count++
+		}
+		if count > 0 {
+			return s.planNotifications(ctx, q, now, true)
 		}
 		return nil
 	})

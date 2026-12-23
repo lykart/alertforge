@@ -13,7 +13,26 @@ IDS = Path("/tmp/ids.json")
 
 
 class Receiver(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        pass
+
     def do_POST(self):
+        if self.path in ("/notify", "/bot123:synthetic/sendMessage"):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/notify":
+                if payload["version"] != "4" or not payload["alerts"]:
+                    return self.send_error(400)
+                channel, status = "webhook", payload["status"]
+            else:
+                channel, status = "telegram", payload["text"].split(":")[0]
+            if status not in ("firing", "resolved"):
+                return self.send_error(400)
+            with Path("/tmp", channel).open("a") as out:
+                out.write(status + "\n")
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"ok":true,"result":{"message_id":1,"chat":{"id":1}}}')
+            return
         source = self.path.split("/")[1]
         if source not in SOURCES or self.path != f"/{source}/api/v2/alerts":
             return self.send_error(404)
@@ -75,14 +94,24 @@ def deliveries(before):
 def api(host, route, batch=None):
     payload = json.dumps(batch).encode() if batch else None
     request = Request(f"http://{host}:9093/{route}", data=payload,
-                      headers={"Content-Type": "application/json"})
+                      headers={"Content-Type": "application/json", "X-AlertForge-Write": "1"})
     with urlopen(request, timeout=4) as response:
-        if batch:
+        if batch and route == "api/v2/alerts":
             assert response.status == 204
         elif route.startswith("api/"):
             return json.load(response)
         else:
             return response.read().decode()
+
+
+def notifications(expected):
+    jobs = api("hybrid", "api/v1/notifications?status=delivered")["data"]
+    assert len(jobs) == 2 * len(expected)
+    for channel in ("webhook", "telegram"):
+        assert Path("/tmp", channel).read_text().splitlines() == expected
+        assert sum(job["integration"] == channel + "/0" for job in jobs) == len(expected)
+    assert all(job["mode"] == "live" and "payload" not in job and "destination" not in job for job in jobs)
+    print("History offline, webhook and Telegram:", expected)
 
 
 def offline():
@@ -95,14 +124,24 @@ def offline():
     assert page["history"]["firstGapAt"] == page["history"]["lastGapAt"]
     print("12 MiB filesystem: state committed, gap recorded")
     now = datetime.now(timezone.utc)
-    deadline = now + timedelta(seconds=5)
+    deadline = now + timedelta(seconds=8)
     Path("/tmp/deadline").write_text(deadline.isoformat())
     item = {"labels": {"alertname": "LeaseBoundary"},
             "startsAt": (now - timedelta(seconds=1)).isoformat(), "endsAt": deadline.isoformat()}
+    silence = api("hybrid", "api/v1/silences", {
+        "matchers": [{"name": "alertname", "op": "=", "value": "LeaseBoundary"}],
+        "startsAt": item["startsAt"], "endsAt": item["endsAt"], "comment": "maintenance"})
     api("hybrid", "api/v2/alerts", [item, item])
     page = api("hybrid", "api/v1/sources")
     assert not page["history"]["available"] and page["history"]["pendingBytes"] > 0
     assert page["data"][0]["active"] == 1
+    muted = api("hybrid", "api/v1/suppression")["muted"]
+    assert list(muted.values()) == [["silence:" + silence["id"]]]
+    assert not api("hybrid", "api/v1/notifications")["data"]
+    expired = api("hybrid", "api/v1/silences/" + silence["id"] + "/expire", {"revision": 1})
+    assert expired["status"] == "expired" and expired["revision"] == 2
+    print("Suppression kept the alert visible and blocked both integrations")
+    wait_for(lambda: notifications(["firing"]))
     assert datetime.now(timezone.utc) < deadline
 
 
@@ -114,6 +153,7 @@ def expired():
     page = api("hybrid", "api/v1/sources")
     assert not page["history"]["available"] and page["history"]["pendingBytes"] > 0
     assert page["data"][0]["active"] == 0 and page["data"][0]["total"] == 1
+    notifications(["firing", "resolved"])
     print("History offline: expired lease recovered after restart")
 
 

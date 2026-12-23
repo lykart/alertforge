@@ -1,5 +1,5 @@
 import { useIsFetching, useQueryClient } from '@tanstack/react-query'
-import { BellRing, Clock3, FileCode2, History, Layers3, LayoutDashboard, Moon, Network, Pause, Server, ShieldCheck, Siren, Sun } from 'lucide-react'
+import { BellOff, BellRing, Clock3, FileCode2, History, Layers3, LayoutDashboard, Mail, Moon, Network, Pause, Route as RouteIcon, Server, ShieldCheck, Siren, Sun } from 'lucide-react'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useMatch } from 'react-router-dom'
 import { setAuthorization } from './api'
@@ -23,6 +23,9 @@ const Replay = lazy(() => import('./pages/Replay').then(module => ({ default: mo
 const Rules = lazy(() => import('./pages/Rules'))
 const Correlation = lazy(() => import('./pages/Correlation'))
 const Incidents = lazy(() => import('./pages/Incidents'))
+const Routing = lazy(() => import('./pages/Routing'))
+const Notifications = lazy(() => import('./pages/Notifications'))
+const Silences = lazy(() => import('./pages/Silences'))
 const groups = [
   [
     { path: '/overview', label: 'Overview', icon: LayoutDashboard, page: Overview },
@@ -31,6 +34,9 @@ const groups = [
     { path: '/replay', label: 'Replay', icon: History, page: Replay },
     { path: '/rules', label: 'Rules', icon: FileCode2, page: Rules },
     { path: '/correlation', label: 'Correlation', icon: Network, page: Correlation },
+    { path: '/routing', label: 'Routing', icon: RouteIcon, page: Routing },
+    { path: '/notifications', label: 'Notifications', icon: Mail, page: Notifications },
+    { path: '/silences', label: 'Silences', icon: BellOff, page: Silences },
   ],
   [
     { path: '/sources', label: 'Sources', icon: Layers3, page: Sources },
@@ -50,10 +56,10 @@ function Navigation() {
         <div key={group[0].path} className="contents lg:grid lg:gap-1 lg:border-t lg:py-4">
           {group.map(({ path, label, icon: Icon }) => (
             <NavLink key={path} to={path} className={({ isActive }) => cn(
-              'flex min-h-10 flex-1 basis-1/4 items-center justify-center gap-1.5 border-b-2 text-xs font-medium min-[510px]:basis-auto md:text-sm lg:min-h-9 lg:justify-start lg:gap-3 lg:rounded-md lg:border-b-0 lg:border-l-2 lg:px-3',
+              'flex min-h-10 flex-1 basis-1/5 items-center justify-center gap-1 border-b-2 text-[10px] font-medium min-[380px]:text-xs min-[680px]:basis-auto md:text-sm lg:min-h-9 lg:justify-start lg:gap-3 lg:rounded-md lg:border-b-0 lg:border-l-2 lg:px-3',
               isActive ? 'border-brand text-primary lg:bg-accent lg:text-accent-foreground' : 'border-transparent text-muted-foreground hover:bg-muted hover:text-foreground',
             )}>
-              <Icon size={17} className="hidden md:block" />{label}
+              <Icon size={17} className="hidden min-[900px]:block" />{label}
             </NavLink>
           ))}
         </div>
@@ -138,7 +144,7 @@ export function App() {
         </Link>
         <QuickSearch key={session} sections={sections} />
         <div className="ml-auto flex items-center gap-1 sm:gap-2">
-          <AutoRefresh paused={current.page === Replay || current.page === Rules || current.page === Correlation} />
+          <AutoRefresh paused={current.page === Replay || current.page === Rules || current.page === Correlation || current.page === Routing} />
           <ThemeToggle />
           <ReaderAccess onChange={changeAccess} />
         </div>

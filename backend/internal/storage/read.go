@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lykart/alertforge/internal/alert"
@@ -13,6 +16,7 @@ import (
 type Filter struct {
 	SourceID string
 	Status   alert.Status
+	Muted    *bool
 	Labels   map[string]string
 	From, To time.Time
 	Before   time.Time
@@ -38,8 +42,23 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Record, error) {
 	}
 
 	records := make([]Record, 0, f.Limit)
+	var muted map[string][]string
+	var ids []string
+	if f.Muted != nil {
+		view, err := s.Suppression(ctx)
+		if err != nil {
+			return nil, err
+		}
+		muted = view.Muted
+		if *f.Muted {
+			if len(muted) == 0 || f.Status != "" && f.Status != alert.Firing {
+				return records, nil
+			}
+			ids = slices.Sorted(maps.Keys(muted))
+		}
+	}
 	for len(records) < f.Limit {
-		query, args := historyQuery(f)
+		query, args := historyQuery(f, ids)
 		rows, err := s.history.QueryContext(ctx, query, args...)
 		if err != nil {
 			return nil, err
@@ -53,6 +72,9 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Record, error) {
 			}
 			count++
 			f.Before, f.BeforeID = time.Unix(0, start), r.ID
+			if f.Muted != nil && *f.Muted != (r.Occurrence.Status == alert.Firing && len(muted[r.ID]) > 0) {
+				continue
+			}
 			if match && (f.Status == "" || r.Occurrence.Status == f.Status) {
 				records = append(records, r)
 				if len(records) == f.Limit {
@@ -73,13 +95,20 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Record, error) {
 	return records, nil
 }
 
-func historyQuery(f Filter) (string, []any) {
+func historyQuery(f Filter, ids []string) (string, []any) {
 	var args []any
 	bind := func(v any) string {
 		args = append(args, v)
 		return "$" + strconv.Itoa(len(args))
 	}
 	q := historySelect + " WHERE 1=1"
+	if len(ids) > 0 {
+		params := make([]string, len(ids))
+		for i, id := range ids {
+			params[i] = bind(id)
+		}
+		q += " AND o.id IN (" + strings.Join(params, ",") + ")"
+	}
 	if f.SourceID != "" {
 		q += " AND i.source_id = " + bind(f.SourceID)
 	}
@@ -94,7 +123,7 @@ func historyQuery(f Filter) (string, []any) {
 	}
 	limit := f.Limit
 	// Decode both JSON fields in Go: labels and annotations can contain escaped NULs.
-	if len(f.Labels) != 0 || f.Status != "" {
+	if len(f.Labels) != 0 || f.Status != "" || f.Muted != nil {
 		limit = maxPage
 	}
 	return q + " ORDER BY o.start_ns DESC, o.id DESC LIMIT " + bind(limit), args

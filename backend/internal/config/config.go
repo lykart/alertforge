@@ -25,11 +25,21 @@ type Config struct {
 		Listen         string `yaml:"listen"`
 		InternalListen string `yaml:"internal_listen"`
 	} `yaml:"server"`
-	Auth      Auth       `yaml:"auth"`
-	Storage   Storage    `yaml:"storage"`
-	Sources   []Source   `yaml:"sources"`
-	Retention Retention  `yaml:"retention"`
-	Incidents *Incidents `yaml:"incidents"`
+	Auth          Auth           `yaml:"auth"`
+	Storage       Storage        `yaml:"storage"`
+	Sources       []Source       `yaml:"sources"`
+	Retention     Retention      `yaml:"retention"`
+	Incidents     *Incidents     `yaml:"incidents"`
+	Notifications *Notifications `yaml:"notifications"`
+}
+
+type Notifications struct {
+	SuppressionFile string        `yaml:"suppression_file"`
+	ReceiversFile   string        `yaml:"receivers_file"`
+	ExternalURL     string        `yaml:"external_url"`
+	MinInterval     time.Duration `yaml:"min_interval"`
+	PolicyFile      string        `yaml:"policy_file"`
+	Mode            string        `yaml:"mode"`
 }
 
 type Incidents struct {
@@ -140,6 +150,32 @@ func parse(data []byte) (Config, error) {
 	if err := cfg.Auth.validate(); err != nil {
 		return Config{}, err
 	}
+	if n := cfg.Notifications; n != nil {
+		if n.PolicyFile == "" {
+			return Config{}, errors.New("notifications.policy_file is required")
+		}
+		if n.Mode == "" {
+			n.Mode = "shadow"
+		}
+		switch n.Mode {
+		case "shadow", "test":
+			if n.ReceiversFile != "" || n.ExternalURL != "" || n.MinInterval != 0 {
+				return Config{}, errors.New("receiver settings require live mode")
+			}
+		case "live":
+			if n.ReceiversFile == "" {
+				return Config{}, errors.New("notifications.receivers_file is required in live mode")
+			}
+			if n.MinInterval == 0 {
+				n.MinInterval = time.Second
+			}
+			if n.MinInterval < time.Millisecond || n.MinInterval > 5*time.Second {
+				return Config{}, errors.New("notifications.min_interval must be between 1ms and 5s")
+			}
+		default:
+			return Config{}, errors.New("notifications.mode must be shadow, test or live")
+		}
+	}
 	if i := cfg.Incidents; i != nil {
 		if i.PolicyFile == "" {
 			return Config{}, errors.New("incidents.policy_file is required")
@@ -238,12 +274,12 @@ func checkNodes(node *yaml.Node, field string) error {
 		if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" {
 			return fmt.Errorf("%s must be a sequence", field)
 		}
-	case "incidents", "storage", "storage.state", "storage.history", "sources[]", "retention",
-		"auth", "auth.default", "auth.ingest", "auth.api", "auth.ui", "auth.metrics", "auth.probes":
+	case "notifications", "incidents", "storage", "storage.state", "storage.history", "sources[]", "retention",
+		"auth", "auth.default", "auth.ingest", "auth.api", "auth.ui", "auth.metrics", "auth.probes", "auth.silences":
 		if node.Kind != yaml.MappingNode || node.ShortTag() != "!!map" {
 			return fmt.Errorf("%s must be a mapping", field)
 		}
-	case "incidents.policy_file", "incidents.wait", "incidents.stable_for", "incidents.flap_window",
+	case "notifications.suppression_file", "notifications.policy_file", "notifications.mode", "notifications.receivers_file", "notifications.external_url", "notifications.min_interval", "incidents.policy_file", "incidents.wait", "incidents.stable_for", "incidents.flap_window",
 		"storage.state.driver", "storage.state.path", "storage.state.dsn_file",
 		"storage.history.driver", "storage.history.path", "storage.history.dsn_file",
 		"sources[].id", "sources[].token_file", "server.internal_listen", "type", "users_file", "source_id":

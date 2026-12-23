@@ -31,7 +31,10 @@ const (
 	importRulesRoute   = "POST /api/v1/rules/import"
 	compareRulesRoute  = "POST /api/v1/rules/compare"
 	correlationRoute   = "POST /api/v1/correlation"
+	traceRoute         = "POST /api/v1/routing/trace"
 	incidentsRoute     = "GET /api/v1/incidents"
+	notificationsRoute = "GET /api/v1/notifications"
+	suppressionRoute   = "GET /api/v1/suppression"
 	incidentRoute      = "GET /api/v1/incidents/{id}"
 )
 
@@ -61,8 +64,15 @@ func parseQuery(r *http.Request) (readQuery, bool) {
 	if err != nil {
 		return q, false
 	}
-	if r.Pattern == detailRoute || r.Pattern == systemRoute || r.Pattern == validateRulesRoute || r.Pattern == importRulesRoute {
+	if r.Pattern == suppressionRoute || r.Pattern == detailRoute || r.Pattern == systemRoute || r.Pattern == validateRulesRoute || r.Pattern == importRulesRoute {
 		return q, len(params) == 0
+	}
+	if r.Pattern == traceRoute {
+		if len(params) != 2 || len(params["from"]) != 1 || len(params["to"]) != 1 {
+			return q, false
+		}
+		q.filter, err = replay.Parse(params.Get("from"), params.Get("to"), "", nil)
+		return q, err == nil
 	}
 	if r.Pattern == correlationRoute {
 		if len(params) == 0 {
@@ -106,6 +116,19 @@ func parseQuery(r *http.Request) (readQuery, bool) {
 			continue
 		}
 		switch key {
+		case "status":
+			if r.Pattern == listRoute {
+				continue
+			}
+			if r.Pattern != notificationsRoute {
+				return q, false
+			}
+			switch values[0] {
+			case "shadow", "pending", "sending", "retry", "delivered", "failed", "obsolete":
+				q.state = values[0]
+			default:
+				return q, false
+			}
 		case "state":
 			if r.Pattern != incidentsRoute {
 				return q, false
@@ -117,7 +140,7 @@ func parseQuery(r *http.Request) (readQuery, bool) {
 				return q, false
 			}
 		case "after":
-			if r.Pattern != incidentsRoute && r.Pattern != incidentRoute {
+			if r.Pattern != incidentsRoute && r.Pattern != incidentRoute && r.Pattern != notificationsRoute {
 				return q, false
 			}
 			q.sequence, err = strconv.ParseInt(values[0], 10, 64)
@@ -131,10 +154,10 @@ func parseQuery(r *http.Request) (readQuery, bool) {
 			}
 			q.limit = int(n)
 		case "cursor":
-			if r.Pattern == incidentsRoute || r.Pattern == incidentRoute {
+			if r.Pattern == incidentsRoute || r.Pattern == incidentRoute || r.Pattern == notificationsRoute {
 				return q, false
 			}
-		case "from", "to", "status", "source", "label":
+		case "from", "to", "source", "label", "muted":
 			if r.Pattern != listRoute {
 				return q, false
 			}
@@ -197,6 +220,12 @@ func (q *readQuery) parseFilters(params url.Values) bool {
 		return false
 	}
 	f.Limit = q.limit + 1
+	if muted := params.Get("muted"); muted != "" {
+		if muted != "true" && muted != "false" {
+			return false
+		}
+		f.Muted = new(muted == "true")
+	}
 	f.Status = alert.Status(params.Get("status"))
 	switch f.Status {
 	case "", alert.Firing, alert.Expired, alert.Superseded, alert.Resolved:

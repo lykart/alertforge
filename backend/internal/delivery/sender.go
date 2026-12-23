@@ -1,0 +1,170 @@
+package delivery
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"os"
+	"time"
+
+	"github.com/prometheus/alertmanager/alert"
+	"github.com/prometheus/alertmanager/config"
+	"github.com/prometheus/alertmanager/config/receiver"
+	"github.com/prometheus/alertmanager/nflog"
+	"github.com/prometheus/alertmanager/notify"
+	"github.com/prometheus/alertmanager/template"
+	commoncfg "github.com/prometheus/common/config"
+	"github.com/prometheus/common/model"
+	telebot "gopkg.in/telebot.v3"
+
+	"github.com/lykart/alertforge/internal/notification"
+)
+
+type endpoint struct{ receiver, integration string }
+type thread struct {
+	endpoint
+	group string
+}
+
+// Sender belongs to a single dispatcher. Some integrations mutate client state.
+type Sender struct {
+	version      string
+	integrations map[endpoint]*notify.Integration
+	targets      map[string][]string
+	threads      map[thread]*nflog.Store
+}
+
+var errInvalid = errors.New("invalid receiver configuration or templates")
+
+func Load(path, externalURL string) (*Sender, error) {
+	return load(path, externalURL)
+}
+
+func load(path, externalURL string, opts ...commoncfg.HTTPClientOption) (s *Sender, err error) {
+	// Third-party decoders can panic on null integration entries.
+	defer func() {
+		if recover() != nil {
+			s, err = nil, errInvalid
+		}
+	}()
+	u, err := url.Parse(externalURL)
+	if err != nil || externalURL != "" && (u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "") {
+		return nil, errors.New("invalid notifications.external_url")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) > 4<<20 {
+		return nil, errors.New("cannot read receiver file or file exceeds 4 MiB")
+	}
+	cfg, err := config.LoadFile(path)
+	if err != nil {
+		return nil, errInvalid
+	}
+	check, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(raw, check) {
+		return nil, errInvalid
+	}
+	t, err := template.FromGlobs(cfg.Templates)
+	if err != nil {
+		return nil, errInvalid
+	}
+	t.ExternalURL = u
+	s = &Sender{version: fmt.Sprintf("%x", sha256.Sum256(raw)), integrations: map[endpoint]*notify.Integration{}, targets: map[string][]string{}, threads: map[thread]*nflog.Store{}}
+	for _, rc := range cfg.Receivers {
+		for _, c := range rc.TelegramConfigs {
+			if c.Timeout <= 0 || c.Timeout > 10*time.Second {
+				c.Timeout = 10 * time.Second
+			}
+		}
+		list, err := receiver.BuildReceiverIntegrations(rc, t, slog.New(slog.DiscardHandler), opts...)
+		if err != nil {
+			return nil, errInvalid
+		}
+		for i := range list {
+			it := &list[i]
+			id := fmt.Sprintf("%s/%d", it.Name(), it.Index())
+			s.integrations[endpoint{rc.Name, id}] = it
+			s.targets[rc.Name] = append(s.targets[rc.Name], id)
+		}
+	}
+	return s, nil
+}
+
+func (s *Sender) Version() string              { return s.version }
+func (s *Sender) Targets() map[string][]string { return s.targets }
+func (s *Sender) SendResolved(name, id string) bool {
+	it := s.integrations[endpoint{name, id}]
+	return it != nil && it.SendResolved()
+}
+
+func (s *Sender) Send(ctx context.Context, j notification.Job) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = notification.ErrPermanent
+		}
+	}()
+	key := endpoint{j.Receiver, j.Integration}
+	it := s.integrations[key]
+	if j.Mode != "live" || j.Destination != s.version || it == nil || j.GroupID == "" || j.Action == "resolved" && !it.SendResolved() {
+		return notification.ErrPermanent
+	}
+	var data struct {
+		Alerts      []model.Alert  `json:"alerts"`
+		GroupLabels model.LabelSet `json:"groupLabels"`
+	}
+	if json.Unmarshal(j.Payload, &data) != nil || len(data.Alerts) == 0 {
+		return notification.ErrPermanent
+	}
+	alerts := make([]*alert.Alert, len(data.Alerts))
+	for i, a := range data.Alerts {
+		alerts[i] = alert.New(a, j.CreatedAt, false)
+	}
+	reason := notify.ReasonFirstNotification
+	switch j.Action {
+	case "open", "escalate":
+	case "update":
+		reason = notify.ReasonNewAlertsInGroup
+	case "resolved":
+		reason = notify.ReasonAllAlertsResolved
+	case "repeat":
+		reason = notify.ReasonRepeatIntervalElapsed
+	default:
+		return notification.ErrPermanent
+	}
+	ctx = notify.WithGroupKey(ctx, j.GroupID)
+	ctx = notify.WithReceiverName(ctx, j.Receiver)
+	ctx = notify.WithGroupLabels(ctx, data.GroupLabels)
+	ctx = notify.WithNow(ctx, j.CreatedAt)
+	ctx = notify.WithNotificationReason(ctx, reason)
+	k := thread{key, j.GroupID}
+	if it.Name() == "slack" {
+		if j.Action == "open" || s.threads[k] == nil {
+			if len(s.threads) >= 10000 {
+				clear(s.threads)
+			}
+			s.threads[k] = nflog.NewStore(nil)
+		}
+		ctx = notify.WithNflogStore(ctx, s.threads[k])
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	v := it.Notify(ctx, alerts...)
+	if v.Err() == nil {
+		if j.Action == "resolved" {
+			delete(s.threads, k)
+		}
+		return nil
+	}
+	if v.Reason() == notify.AuthErrorReason || !v.ShouldRetry() && v.Reason() != notify.RateLimitedReason {
+		return notification.ErrPermanent
+	}
+	if flood, ok := errors.AsType[telebot.FloodError](v.Err()); ok {
+		return &notification.RetryAfterError{Delay: time.Duration(min(flood.RetryAfter, 86400)) * time.Second}
+	}
+	return &notification.RetryAfterError{Delay: v.Delay()}
+}

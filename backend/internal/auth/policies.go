@@ -35,7 +35,7 @@ func (p *Policy) Authorize(r *http.Request) (Principal, int) {
 }
 
 type Policies struct {
-	Ingest, API, UI, Metrics, Probes *Policy
+	Ingest, API, Silences, UI, Metrics, Probes *Policy
 }
 
 type anonymous string
@@ -81,6 +81,16 @@ func LoadPolicies(cfg config.Config) (Policies, error) {
 	}
 	if policies.API != policies.Ingest && sharesBearerToken(policies.API, policies.Ingest) {
 		return Policies{}, fmt.Errorf("auth.api and effective auth.ingest must not share bearer tokens unless both inherit auth.default")
+	}
+	if a.Silences != nil {
+		p, err := loadPolicy(*a.Silences)
+		if err != nil {
+			return Policies{}, fmt.Errorf("auth.silences: %w", err)
+		}
+		if sharesBearerToken(p, policies.Ingest) {
+			return Policies{}, fmt.Errorf("auth.silences and effective auth.ingest must not share bearer tokens")
+		}
+		policies.Silences = p
 	}
 	return policies, nil
 }

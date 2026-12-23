@@ -203,8 +203,9 @@ continues during a history outage. Logs contain no receiver credentials.
 
 ### Stage 15 — Silences, inhibition and schedules
 
-Add audited silences, inhibition matchers, maintenance windows and repeat
-schedules with explicit time zones and permissions.
+[Native suppression](suppression.md) includes audited silences, inhibition
+matchers, maintenance windows and repeat schedules with explicit time
+zones and separate write permissions.
 
 **Acceptance:** suppressed alerts remain visible. Expiry, daylight saving
 boundaries, restart and overlapping suppressions have deterministic tests.

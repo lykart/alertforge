@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, ChevronDown } from 'lucide-react'
 import { Link, useLocation, useParams } from 'react-router-dom'
+import { Muted } from '../components/Suppression'
 import { api, unwrap, type Alert, type Change } from '../api'
 import { alertName, Feedback, Heading, HistoryNotice, Pager, panel, Severity, Status, Timestamp, usePaging } from './shared'
 
@@ -102,6 +103,10 @@ export function Timeline() {
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <Status status={alert.status} />
             <Severity value={alert.labels['severity']} />
+            {alert.status === 'firing' && <>
+              <Muted id={alert.id} detail />
+              {alert.labels.alertname && <Link className="text-xs font-medium text-primary underline" to={`/silences?alertname=${encodeURIComponent(alert.labels.alertname)}`}>Silence by alert name</Link>}
+            </>}
             <Link to={`/alerts?source=${encodeURIComponent(alert.sourceId)}`} className="font-mono text-xs wrap-anywhere underline decoration-border underline-offset-4 hover:decoration-primary">{alert.sourceId}</Link>
             <span className="text-xs text-muted-foreground sm:ml-auto">Revision {alert.revision}</span>
           </div>

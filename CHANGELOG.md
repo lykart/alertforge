@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Add audited silences, separate write access, inhibition, maintenance
+  and repeat windows, and suppression reasons in the console. Requires
+  storage schema 5.
+
+- Enable native opt-in delivery through all 18 Alertmanager v0.35.1
+  integration types, with independent jobs, per-receiver pacing, template
+  support and integration names in Notifications. Telegram is send-only.
+
+- Add an opt-in transactional notification outbox, restart-safe timers,
+  leased retries and a Notifications view. Schema 4 is required. Test
+  delivery uses a local sink; shadow decisions never dispatch.
+
+- Simulate alert and incident routing from recorded evidence in the CLI,
+  API and Routing view. Explain bypass, suppression, grouping, repeat and
+  escalation decisions without contacting receivers.
+
 - Track shadow incidents with durable deadlines, member evidence, severity
   and flapping. Add read APIs and an Incidents view. Storage schema 3
   requires explicit migration for PostgreSQL and hybrid installations.

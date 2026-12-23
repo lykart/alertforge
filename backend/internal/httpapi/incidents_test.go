@@ -7,8 +7,52 @@ import (
 	"time"
 
 	"github.com/lykart/alertforge/internal/incident"
+	"github.com/lykart/alertforge/internal/notification"
+	"github.com/lykart/alertforge/internal/routing"
 	"github.com/lykart/alertforge/internal/storage"
 )
+
+func TestNotificationPages(t *testing.T) {
+	s, h := openReader(t, storage.Config{})
+	readRequest(t, readHandler(s, nil, "test"), "notifications", 404)
+	readRequest(t, readHandler(s, testSources(t), "test"), "notifications", 401)
+	for _, bad := range []string{"?status=unknown", "?after=0", "?limit=21", "?cursor=x", "?state=active", "?source=x"} {
+		readRequest(t, h, "notifications"+bad, 400)
+	}
+	p, err := routing.Parse([]byte(`apiVersion: alertforge.io/v1alpha1
+kind: RoutingPolicy
+routes:
+- {name: ops, target: incident, receiver: team, match: 'true', group_wait: 0s, group_interval: 1s}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(1000, 0).UTC()
+	if err := s.ConfigureNotifications(t.Context(), routing.Planner{Policy: p, Mode: "shadow"}, at); err != nil {
+		t.Fatal(err)
+	}
+	i := incident.Incident{ID: "i", State: "active", UpdatedAt: at}
+	for _, state := range []string{"active", "resolved"} {
+		i.State = state
+		i.UpdatedAt = i.UpdatedAt.Add(time.Second)
+		if err := s.SaveDecisions(t.Context(), []storage.Decision{{Incident: i}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var page struct {
+		Data []notification.Job
+		Next int64
+	}
+	if err := json.Unmarshal(readRequest(t, h, "notifications?status=shadow&limit=1", 200), &page); err != nil || len(page.Data) != 1 || page.Next != 2 || page.Data[0].Action != "resolved" {
+		t.Fatalf("first: %+v %v", page, err)
+	}
+	if err := json.Unmarshal(readRequest(t, h, "notifications?after=2", 200), &page); err != nil || len(page.Data) != 1 || page.Data[0].Action != "open" || page.Data[0].History == nil {
+		t.Fatalf("second: %+v %v", page, err)
+	}
+	if _, ok, err := s.Claim(t.Context(), at.Add(time.Hour), time.Second); ok || err != nil {
+		t.Fatalf("shadow claim: %v %v", ok, err)
+	}
+}
 
 func TestIncidentPages(t *testing.T) {
 	s, h := openReader(t, storage.Config{})

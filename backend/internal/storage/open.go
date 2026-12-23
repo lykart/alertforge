@@ -21,7 +21,7 @@ import (
 
 const (
 	defaultMaxBufferBytes = 64 << 20
-	storageSchemaVersion  = 3
+	storageSchemaVersion  = 5
 )
 
 //go:embed migrations/*.sql

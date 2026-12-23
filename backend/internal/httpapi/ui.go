@@ -14,6 +14,9 @@ var web embed.FS
 func publicHandler(store reader, policies auth.Policies, version string) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/api/v1/", readHandler(store, policies.API, version))
+	if s, ok := store.(silenceStore); ok {
+		registerSilences(mux, s, policies)
+	}
 	if policies.UI != nil {
 		mux.Handle("GET /ui/", protect(policies.UI, http.HandlerFunc(serveUI)))
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/lykart/alertforge/internal/comparison"
 	"github.com/lykart/alertforge/internal/correlation"
 	"github.com/lykart/alertforge/internal/replay"
+	"github.com/lykart/alertforge/internal/routing"
 	"github.com/lykart/alertforge/internal/rules"
 	"github.com/lykart/alertforge/internal/storage"
 )
@@ -65,6 +66,23 @@ func previewRules(ctx context.Context, w http.ResponseWriter, r *http.Request, s
 		write(http.StatusUnprocessableEntity, map[string]string{"error": message})
 	}
 	switch r.Pattern {
+	case traceRoute:
+		policy, err := routing.Parse([]byte(*document.YAML))
+		if err != nil {
+			reject(err.Error())
+			return
+		}
+		trace, err := routing.Run(ctx, store, policy, q.filter, time.Now().UTC())
+		switch {
+		case errors.Is(err, routing.ErrLimit):
+			http.Error(w, "Narrow the window or simplify the routing policy", http.StatusRequestEntityTooLarge)
+		case errors.Is(err, routing.ErrRead):
+			http.Error(w, "Routing recording unavailable", http.StatusServiceUnavailable)
+		case err != nil:
+			reject(err.Error())
+		default:
+			write(http.StatusOK, trace)
+		}
 	case correlationRoute:
 		policy, err := correlation.Parse([]byte(*document.YAML))
 		if err != nil {
