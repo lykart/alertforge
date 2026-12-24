@@ -109,6 +109,9 @@ func (s *store) Silences(_ context.Context, id string, at time.Time) ([]suppress
 	return rows, nil
 }
 
+// The in-memory demo has no administrative audit log.
+func (*store) RecordDenial(context.Context, string, string, time.Time) error { return nil }
+
 func (s *store) SaveSilence(ctx context.Context, v suppression.Silence, actor string, at time.Time) (suppression.Silence, error) {
 	if v.ID == "" {
 		v.ID = uuid.NewString()

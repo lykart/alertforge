@@ -77,6 +77,7 @@ storage:
 incidents:
   policy_file: correlation.yaml
   min_members: 2
+  stable_for: 3s
 notifications:
   mode: live
   policy_file: routes.yaml
@@ -131,7 +132,10 @@ notifications:
                 alert["endsAt"] = datetime.now(timezone.utc).isoformat()
                 alert.pop("annotations")
             request(base + "/api/v2/alerts", alerts)
-    print("Telegram incident opening, HTML escaping, prefixed link and resolution after restart OK")
+    assert any(row["incident"]["state"] == "recovering" for row in history)
+    jobs = json.loads(request(base + "/api/v1/notifications"))["data"]
+    assert [job["action"] for job in jobs] == ["resolved", "open"]
+    print("Telegram opening, silent recovery and resolution after restart OK")
 
 
 if __name__ == "__main__":

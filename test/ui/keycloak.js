@@ -183,6 +183,11 @@ auth:
   const records = (await api(reviewer.page, audit, 200)).data;
   assert.equal(records.length, 2);
   assert.ok(records.every(row => row.actor === accounts[1].id && row.resource === created.id));
+  const events = (await api(reviewer.page, `${audit}/events`, 200)).data;
+  for (const [index, resource] of [[0, "silence.write"], [0, "audit.read"], [1, "audit.read"]]) {
+    assert.ok(events.some(row => row.actor === `oidc:${accounts[index].id}` &&
+      row.action === "access.denied" && row.resource === resource && row.revision === 0));
+  }
   await api(reviewer.page, silences, 403, silence, write);
   const outsider = await login(accounts[3]);
   await api(outsider.page, alerts, 403);
@@ -204,6 +209,8 @@ auth:
   await api(fresh.page, audit, 401);
   const again = await login(accounts[2]);
   assert.equal((await api(again.page, audit, 200)).data.length, 2);
+  const persisted = (await api(again.page, `${audit}/events`, 200)).data;
+  assert.ok(persisted.some(row => row.action === "access.denied" && row.actor === `oidc:${accounts[2].id}`));
   console.log("PASS Keycloak: token expiry, restart invalidation and persistent audit");
 } catch (error) {
   console.error(`FAIL ${step}: ${error.name}${error.code === "ERR_ASSERTION" ? ` (line ${error.stack.match(/keycloak\.js:(\d+)/)?.[1]})` : ""}`);

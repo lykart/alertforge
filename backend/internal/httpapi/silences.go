@@ -18,6 +18,7 @@ import (
 )
 
 type silenceStore interface {
+	denialStore
 	Silences(context.Context, string, time.Time) ([]suppression.Silence, error)
 	SaveSilence(context.Context, suppression.Silence, string, time.Time) (suppression.Silence, error)
 	ExpireSilence(context.Context, string, int64, string, time.Time) (suppression.Silence, error)
@@ -25,26 +26,39 @@ type silenceStore interface {
 
 var _ silenceStore = (*storage.Store)(nil)
 
+func authorizeSilence(w http.ResponseWriter, r *http.Request, store silenceStore, policies auth.Policies, write bool, validOrigin func(*http.Request) bool) (string, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	if write {
+		if policies.Silences == nil {
+			http.NotFound(w, r)
+			return "", false
+		}
+		principal, ok := authorizeAdmin(w, r, store, policies.Silences, "silence.write", !validOrigin(r))
+		if !ok {
+			return "", false
+		}
+		if principal.Subject == "" {
+			return "anonymous", true
+		}
+		return principal.Subject, true
+	}
+	if policies.API == nil {
+		http.NotFound(w, r)
+		return "", false
+	}
+	if _, status := authorize(w, r, policies.API); status != 0 {
+		http.Error(w, http.StatusText(status), status)
+		return "", false
+	}
+	return "", true
+}
+
 func registerSilences(mux *http.ServeMux, store silenceStore, policies auth.Policies) {
 	slots := make(chan struct{}, 2)
 	handle := func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
 		write := r.Method == http.MethodPost
-		policy := policies.API
-		if write {
-			policy = policies.Silences
-		}
-		if policy == nil {
-			http.NotFound(w, r)
-			return
-		}
-		if write && !validSilenceOrigin(r) {
-			http.Error(w, "Forbidden write", http.StatusForbidden)
-			return
-		}
-		principal, status := authorize(w, r, policy)
-		if status != 0 {
-			http.Error(w, http.StatusText(status), status)
+		actor, ok := authorizeSilence(w, r, store, policies, write, validSilenceOrigin)
+		if !ok {
 			return
 		}
 		id := r.PathValue("id")
@@ -62,10 +76,6 @@ func registerSilences(mux *http.ServeMux, store silenceStore, policies auth.Poli
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		if write {
-			actor := principal.Subject
-			if actor == "" {
-				actor = "anonymous"
-			}
 			writeSilence(ctx, w, r, store, id, actor)
 			return
 		}

@@ -64,6 +64,9 @@ func (s *Store) Collector() prometheus.Collector {
 	return &storageMetrics{
 		leader:   prometheus.NewDesc("alertforge_worker_leader", "Whether this instance runs background workers.", nil, nil),
 		store:    s,
+		selected: prometheus.NewDesc("alertforge_routing_selected_subjects", "Subjects with at least one receiver in the last local plan before suppression.", nil, nil),
+		muted:    prometheus.NewDesc("alertforge_routing_muted_subjects", "Subjects with suppression reasons in the last local plan.", nil, nil),
+		failed:   prometheus.NewDesc("alertforge_notification_failures_present", "Whether State contains any retained failed notification jobs.", nil, nil),
 		jobs:     prometheus.NewDesc("alertforge_notification_outbox_jobs", "Active notification jobs in State.", nil, nil),
 		reserved: prometheus.NewDesc("alertforge_notification_outbox_bytes", "Reserved bytes for active notification jobs.", nil, nil),
 		up:       prometheus.NewDesc("alertforge_history_up", "Whether the history schema is accessible.", nil, nil),
@@ -75,6 +78,7 @@ func (s *Store) Collector() prometheus.Collector {
 }
 
 type storageMetrics struct {
+	selected, muted, failed         *prometheus.Desc
 	leader                          *prometheus.Desc
 	jobs, reserved                  *prometheus.Desc
 	store                           *Store
@@ -82,6 +86,9 @@ type storageMetrics struct {
 }
 
 func (m *storageMetrics) Describe(ch chan<- *prometheus.Desc) {
+	ch <- m.selected
+	ch <- m.muted
+	ch <- m.failed
 	ch <- m.leader
 	ch <- m.jobs
 	ch <- m.reserved
@@ -100,6 +107,7 @@ func (m *storageMetrics) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(m.leader, prometheus.GaugeValue, leader)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	m.collectRouting(ctx, ch)
 	if usage, err := db.New(m.store.state).NotificationUsage(ctx); err == nil {
 		ch <- prometheus.MustNewConstMetric(m.jobs, prometheus.GaugeValue, float64(usage.Jobs))
 		ch <- prometheus.MustNewConstMetric(m.reserved, prometheus.GaugeValue, float64(usage.Bytes))

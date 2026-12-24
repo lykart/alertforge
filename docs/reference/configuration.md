@@ -177,7 +177,7 @@ silence writes and audit reads. Each group can specify a complete policy:
 | `ingest` | `POST /api/v2/alerts`, `POST /api/v1/events` and the optional Companion webhook |
 | `api` | `GET /api/v2/alerts`, `GET /api/v2/receivers`, `GET /api/v1/alerts`, detail, timeline, incidents, notifications, silences, suppression, policies, sources, system, overview and replay; temporary `POST /api/v1/rules/*`, `POST /api/v1/correlation`, `POST /api/v1/correlation/compare`, `POST /api/v1/routing/compare` and `POST /api/v1/routing/trace` simulations |
 | `silences` | Create, edit and expire silences. Disabled unless explicitly configured. |
-| `audit` | `GET /api/v1/audit` and the System audit log. Disabled unless explicitly configured. |
+| `audit` | `GET /api/v1/audit`, `GET /api/v1/audit/events` and the System audit log. Disabled unless explicitly configured. |
 | `ui` | `GET /ui/` and its assets |
 | `metrics` | `GET /metrics` |
 | `probes` | GET and HEAD on `/healthz`, `/readyz` and aliases `/-/healthy`, `/-/ready` |

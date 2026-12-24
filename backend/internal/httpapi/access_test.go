@@ -26,7 +26,7 @@ func TestAdministrativeAccess(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 	cfg := config.Config{Auth: config.Auth{Default: &config.Policy{Type: "none"}}}
-	check := func(path string, want int) {
+	check := func(path string, want int) string {
 		t.Helper()
 		policies, err := auth.LoadPolicies(cfg)
 		if err != nil {
@@ -40,8 +40,10 @@ func TestAdministrativeAccess(t *testing.T) {
 		if w.Code != want {
 			t.Fatalf("%s got %d expected %d", path, w.Code, want)
 		}
+		return w.Body.String()
 	}
 	check("/api/v1/audit", http.StatusNotFound)
+	check("/api/v1/audit/events", http.StatusNotFound)
 	path := filepath.Join(t.TempDir(), "audit")
 	if err := os.WriteFile(path, []byte("sample-audit"), 0600); err != nil {
 		t.Fatal(err)
@@ -49,10 +51,124 @@ func TestAdministrativeAccess(t *testing.T) {
 	cfg.Roles = []config.Role{{Name: "review", Subjects: []string{"bearer:other"}}}
 	cfg.Auth.Audit = &config.Policy{Type: "bearer", Sources: []config.Source{{ID: "reviewer", TokenFile: path}}, Roles: []string{"review"}}
 	check("/api/v1/audit", http.StatusForbidden)
+	check("/api/v1/audit/events", http.StatusForbidden)
 	cfg.Roles[0].Subjects = []string{"bearer:reviewer"}
-	check("/api/v1/audit?limit=1", http.StatusOK)
+	if strings.TrimSpace(check("/api/v1/audit?limit=1", http.StatusOK)) != `{"data":[]}` {
+		t.Fatal("legacy audit exposed access events")
+	}
+	page := check("/api/v1/audit/events?limit=1", http.StatusOK)
+	if !strings.Contains(page, `"next":2`) || !strings.Contains(page, `"action":"access.denied"`) || strings.Contains(page, "sample-audit") {
+		t.Fatal("unexpected access event page")
+	}
+	if !strings.Contains(check("/api/v1/audit/events?before=2", http.StatusOK), `"sequence":1`) {
+		t.Fatal("missing earlier denial")
+	}
 	check("/api/v1/audit?before=1&before=2", http.StatusBadRequest)
 	check("/api/v1/audit?limit=101", http.StatusBadRequest)
+}
+
+func TestPrivilegedDenials(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	s, err := storage.Open(ctx, storage.Config{SQLitePath: filepath.Join(dir, "state.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	spec := &config.Policy{Type: "bearer", Roles: []string{"admin"}}
+	for _, id := range []string{"reader", "operator"} {
+		path := filepath.Join(dir, id)
+		if err := os.WriteFile(path, []byte("sample-"+id), 0600); err != nil {
+			t.Fatal(err)
+		}
+		spec.Sources = append(spec.Sources, config.Source{ID: id, TokenFile: path})
+	}
+	p, err := auth.LoadPolicies(config.Config{
+		Auth:  config.Auth{Silences: spec, Audit: spec, Reload: spec, API: spec},
+		Roles: []config.Role{{Name: "admin", Subjects: []string{"bearer:operator"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	registerV2Silences(mux, s, p)
+	mux.Handle("/api/v1/", publicHandler(s, p, "test"))
+	mux.Handle("/", handler(ctx, "test", s, p, Adapters{Reload: func(ctx context.Context, actor string) error {
+		return s.ReloadNotifications(ctx, nil, time.Now(), actor)
+	}}))
+	request := func(method, path, id string, browser bool, want int) {
+		t.Helper()
+		r := httptest.NewRequest(method, path+"?private-query", strings.NewReader(`{"createdBy":"spoofed"}`))
+		r.Header.Set("X-AlertForge-Write", "1")
+		r.Header.Set("Authorization", "Bearer sample-"+id)
+		r.Header.Set("Cookie", "session=private-cookie")
+		if browser {
+			r.Header.Set("Origin", "https://other.example.test")
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != want || (want == 401 && w.Header().Get("WWW-Authenticate") == "") {
+			t.Fatalf("%s %s: got %d want %d", method, path, w.Code, want)
+		}
+	}
+	for _, tc := range []struct{ method, path, resource string }{
+		{"POST", "/api/v1/silences", "silence.write"},
+		{"POST", "/api/v1/silences/private-id/expire", "silence.write"},
+		{"POST", "/api/v2/silences", "silence.write"},
+		{"DELETE", "/api/v2/silence/private-id", "silence.write"},
+		{"GET", "/api/v1/audit", "audit.read"},
+		{"GET", "/api/v1/audit/events", "audit.read"},
+		{"POST", "/-/reload", "config.reload"},
+	} {
+		request(tc.method, tc.path, "invalid", false, 401)
+		request(tc.method, tc.path, "reader", false, 403)
+		rows, err := s.Audit(ctx, 0, 1)
+		if err != nil || len(rows) != 1 || rows[0].Actor != "bearer:reader" || rows[0].Action != "access.denied" || rows[0].Resource != tc.resource || rows[0].Revision != 0 {
+			t.Fatalf("%s: invalid denial: %v", tc.path, err)
+		}
+	}
+	request("GET", "/api/v1/silences", "reader", false, 403)
+	request("GET", "/api/v2/silences", "reader", false, 403)
+	request("GET", "/api/v1/audit", "operator", false, 400)
+	request("POST", "/api/v1/silences", "invalid", true, 403)
+	request("POST", "/-/reload", "invalid", true, 401)
+	request("POST", "/api/v2/silences", "operator", true, 403)
+	request("POST", "/-/reload", "operator", true, 403)
+	request("POST", "/-/reload", "operator", false, 200)
+	rows, err := s.Audit(ctx, 0, 100)
+	if err != nil || len(rows) != 10 || rows[0].Action != "config.reload" || rows[0].Actor != "bearer:operator" ||
+		rows[1].Action != "access.denied" || rows[1].Actor != "bearer:operator" || rows[2].Resource != "silence.write" {
+		t.Fatalf("unexpected administrative history: count=%d, err=%v", len(rows), err)
+	}
+}
+
+func TestAnonymousAndDisconnectedDenials(t *testing.T) {
+	ctx := t.Context()
+	s, err := storage.Open(ctx, storage.Config{SQLitePath: filepath.Join(t.TempDir(), "state.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	p, err := auth.LoadPolicies(config.Config{Auth: config.Auth{Silences: &config.Policy{Type: "none"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := publicHandler(s, p, "test")
+	r := httptest.NewRequest("POST", "/api/v1/silences", nil)
+	r.SetBasicAuth("spoofed", "sample")
+	for range 10 {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatal("expected browser write protection")
+		}
+	}
+	disconnected, cancel := context.WithCancel(ctx)
+	cancel()
+	recordDenial(r.WithContext(disconnected), s, "basic:reader", "audit.read")
+	if rows, err := s.Audit(ctx, 0, 100); err != nil || len(rows) != 1 || rows[0].Actor != "basic:reader" {
+		t.Fatal("expected only the verified denial after disconnect")
+	}
 }
 
 func TestAccessPolicies(t *testing.T) {

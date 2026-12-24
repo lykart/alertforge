@@ -53,7 +53,7 @@ func (r *notificationRuntime) Send(ctx context.Context, job notification.Job) er
 	return sender.Send(ctx, job)
 }
 
-func (r *notificationRuntime) reload(ctx context.Context, path string, startup config.Config) error {
+func (r *notificationRuntime) reload(ctx context.Context, path string, startup config.Config, actor string) error {
 	if !r.loading.TryLock() {
 		return errors.New("reload in progress")
 	}
@@ -80,17 +80,15 @@ func (r *notificationRuntime) reload(ctx context.Context, path string, startup c
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if next.planner != nil {
-		if err := r.store.ConfigureNotifications(ctx, next.planner, time.Now().UTC()); err != nil {
-			return errors.New("notification replan failed")
-		}
+	if err := r.store.ReloadNotifications(ctx, next.planner, time.Now().UTC(), actor); err != nil {
+		return errors.New("notification reload transaction failed")
 	}
 	r.current = next
 	slog.Info("notification configuration reloaded")
 	return nil
 }
 
-func watchReload(ctx context.Context, reload func(context.Context) error, wg *sync.WaitGroup) func() {
+func watchReload(ctx context.Context, reload func(context.Context, string) error, wg *sync.WaitGroup) func() {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	wg.Go(func() {
@@ -99,7 +97,7 @@ func watchReload(ctx context.Context, reload func(context.Context) error, wg *sy
 			case <-ctx.Done():
 				return
 			case <-hup:
-				if err := reload(ctx); err != nil {
+				if err := reload(ctx, "system:sighup"); err != nil {
 					slog.Error("reload rejected", "reason", err)
 				}
 			}

@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -21,7 +20,7 @@ import (
 
 const (
 	defaultMaxBufferBytes = 64 << 20
-	storageSchemaVersion  = 8
+	storageSchemaVersion  = 1
 )
 
 //go:embed migrations/*.sql
@@ -189,7 +188,8 @@ func checkSchema(ctx context.Context, db *sql.DB) error {
 	}
 
 	var version int
-	err := db.QueryRowContext(ctx, `SELECT schema_version FROM storage_meta WHERE singleton = 1`).Scan(&version)
+	// The early preview also used version 1 but lacked the notification counter.
+	err := db.QueryRowContext(ctx, `SELECT schema_version FROM storage_meta WHERE singleton = 1 AND last_notification IS NOT NULL`).Scan(&version)
 	if err != nil {
 		if postgres {
 			return postgresStorageError(ctx, "cannot read PostgreSQL storage schema version; check database access and run storage migrations")
@@ -227,24 +227,7 @@ func migrateStorage(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	dialect := goose.DialectSQLite3
-	const auditFile = "00008_admin_audit.sql"
-	ddl, err := fs.ReadFile(migrations, auditFile)
-	if err != nil {
-		return err
-	}
-	up, down, _ := strings.Cut(string(ddl), "-- +goose Down")
-	audit := goose.NewGoMigration(8, &goose.GoFunc{RunTx: func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, up); err != nil {
-			return err
-		}
-		return migrateAudit(ctx, tx)
-	}}, &goose.GoFunc{RunTx: func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, down)
-		return err
-	}})
 	options := []goose.ProviderOption{
-		goose.WithExcludeNames([]string{auditFile}),
-		goose.WithGoMigrations(audit),
 		goose.WithDisableGlobalRegistry(true),
 		goose.WithSlog(slog.New(slog.DiscardHandler)),
 	}

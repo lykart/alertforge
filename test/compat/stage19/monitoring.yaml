@@ -1,0 +1,24 @@
+apiVersion: alertforge.io/v1alpha1
+kind: Configuration
+server:
+  listen: ":9093"
+storage:
+  state:
+    driver: sqlite
+    path: /data/hybrid.db
+  history:
+    driver: postgres
+    dsn_file: /run/secrets/history-dsn
+  max_buffer_bytes: 67108864
+auth:
+  ui: {type: none}
+  api:
+    type: bearer
+    sources:
+      - id: reader
+        token_file: /run/secrets/reader-token
+  ingest:
+    type: bearer
+    sources:
+      - id: vmalert
+        token_file: /run/secrets/ingest-token

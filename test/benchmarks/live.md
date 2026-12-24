@@ -1,5 +1,7 @@
 # Concurrent senders and live delivery
 
+See the [source revision mapping](README.md) to reproduce the recorded builds.
+
 ## Follow-up: AlertForge cfa233d
 
 The five scenarios below ran concurrently on the same macOS ARM64 development

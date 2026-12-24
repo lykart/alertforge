@@ -48,8 +48,33 @@
       "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []}
     },
     {
+      "id": 9, "type": "stat", "title": "Routed subjects · before suppression",
+      "gridPos": {"x": 0, "y": 11, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "alertforge-metrics"},
+      "targets": [{"refId": "A", "expr": "alertforge_routing_selected_subjects{job=\"alertforge\"}", "instant": true}]
+    },
+    {
+      "id": 10, "type": "stat", "title": "Suppressed subjects",
+      "gridPos": {"x": 6, "y": 11, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "alertforge-metrics"},
+      "targets": [{"refId": "A", "expr": "alertforge_routing_muted_subjects{job=\"alertforge\"}", "instant": true}]
+    },
+    {
+      "id": 11, "type": "stat", "title": "Active notification jobs",
+      "gridPos": {"x": 12, "y": 11, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "alertforge-metrics"},
+      "targets": [{"refId": "A", "expr": "alertforge_notification_outbox_jobs{job=\"alertforge\"}", "instant": true}]
+    },
+    {
+      "id": 12, "type": "stat", "title": "Retained delivery failures",
+      "gridPos": {"x": 18, "y": 11, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "alertforge-metrics"},
+      "targets": [{"refId": "A", "expr": "alertforge_notification_failures_present{job=\"alertforge\"}", "instant": true}],
+      "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "None", "color": "green"}, "1": {"text": "Present", "color": "red"}}}]}, "overrides": []}
+    },
+    {
       "id": 7, "type": "table", "title": "Latest 20 occurrences started in range",
-      "gridPos": {"x": 0, "y": 11, "w": 24, "h": 9},
+      "gridPos": {"x": 0, "y": 15, "w": 24, "h": 9},
       "datasource": {"type": "yesoreyeram-infinity-datasource", "uid": "alertforge-history"},
       "targets": [{
         "refId": "A", "type": "json", "source": "url", "parser": "backend", "format": "table",
@@ -67,7 +92,7 @@
     },
     {
       "id": 8, "type": "table", "title": "Current sources · first 20 by ID",
-      "gridPos": {"x": 0, "y": 20, "w": 24, "h": 6},
+      "gridPos": {"x": 0, "y": 24, "w": 24, "h": 6},
       "datasource": {"type": "yesoreyeram-infinity-datasource", "uid": "alertforge-history"},
       "targets": [{
         "refId": "A", "type": "json", "source": "url", "parser": "backend", "format": "table",

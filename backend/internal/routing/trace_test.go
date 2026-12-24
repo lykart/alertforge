@@ -50,6 +50,34 @@ func fixture(t *testing.T, document string, rec replay.Result, incidents ...stor
 	return a.Decisions
 }
 
+func TestIncidentRecoveryDelivery(t *testing.T) {
+	const doc = routingHeader + `- {name: outages, target: incident, receiver: team, match: 'true', group_wait: 0s, group_interval: 1s, repeat_interval: 10s}
+`
+	var decisions []storage.Decision
+	add := func(at int, state, severity, member string) {
+		i := incident.Incident{ID: "i", State: state, UpdatedAt: instant(at), Severity: severity,
+			Group: incident.Group{Rule: "load", Members: []incident.Member{{OccurrenceID: member, SourceID: "west"}}}}
+		decisions = append(decisions, storage.Decision{Sequence: int64(len(decisions) + 1), Incident: i})
+	}
+	add(0, "active", "warning", "a")
+	add(3, "recovering", "warning", "a")
+	add(6, "active", "warning", "a")
+	add(12, "active", "critical", "a")
+	add(14, "recovering", "critical", "a")
+	add(16, "active", "critical", "b")
+	add(18, "recovering", "critical", "b")
+	add(20, "resolved", "critical", "b")
+	var got []string
+	for _, d := range fixture(t, doc, replay.Result{From: instant(0), To: instant(22)}, decisions...) {
+		if d.Action != "selected" && d.Action != "suppressed" {
+			got = append(got, fmt.Sprintf("%d %s", d.At.Second(), d.Action))
+		}
+	}
+	if !slices.Equal(got, []string{"0 open", "10 repeat", "12 update", "16 update", "20 resolved"}) {
+		t.Fatalf("delivery: %v", got)
+	}
+}
+
 func TestDeadlines(t *testing.T) {
 	const doc = routingHeader + westRoute + `  group_wait: 5s
   group_interval: 10s

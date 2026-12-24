@@ -177,8 +177,8 @@ func TestOIDCSession(t *testing.T) {
 		t.Fatal("OIDC group not applied")
 	}
 	policy.roles[0].Groups = []string{"admins"}
-	if _, status := policy.Authorize(logout); status != http.StatusForbidden {
-		t.Fatal("unassigned group granted access")
+	if who, status := policy.Authorize(logout); status != http.StatusForbidden || policy.AuditActor(who) != "oidc:reader" {
+		t.Fatal("expected a denied, attributable OIDC request")
 	}
 	groups[0] = "changed"
 	for _, method := range []string{"GET", "POST"} {

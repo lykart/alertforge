@@ -229,7 +229,7 @@ def run(image, fanout):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--revision", default="0185576")
+    parser.add_argument("--revision", default="2db03ef8daf9")
     parser.add_argument("--output", type=Path, default=Path(__file__).parent / "results" / "gossip.json")
     parser.add_argument("--af-only", action="store_true")
     args = parser.parse_args()

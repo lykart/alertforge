@@ -1,14 +1,13 @@
 package storage
 
 import (
-	"cmp"
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
 	"math"
-	"slices"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/lykart/alertforge/internal/storage/db"
 )
@@ -22,7 +21,21 @@ type AuditRecord struct {
 	Revision int64     `json:"revision"`
 }
 
+func (s *Store) RecordDenial(ctx context.Context, actor, resource string, at time.Time) error {
+	return transaction(ctx, s.state, func(q *db.Queries) error {
+		return insertAudit(ctx, q, AuditRecord{At: at, Actor: actor, Action: "access.denied", Resource: resource})
+	})
+}
+
 func (s *Store) Audit(ctx context.Context, before int64, limit int) ([]AuditRecord, error) {
+	return s.listAudit(ctx, before, limit, true)
+}
+
+func (s *Store) SilenceAudit(ctx context.Context, before int64, limit int) ([]AuditRecord, error) {
+	return s.listAudit(ctx, before, limit, false)
+}
+
+func (s *Store) listAudit(ctx context.Context, before int64, limit int, allEvents bool) ([]AuditRecord, error) {
 	if before < 0 || limit < 1 || limit > 101 {
 		return nil, errors.New("invalid audit cursor or limit")
 	}
@@ -30,7 +43,7 @@ func (s *Store) Audit(ctx context.Context, before int64, limit int) ([]AuditReco
 	if before == 0 {
 		last = math.MaxInt64
 	}
-	rows, err := db.New(s.state).ListAdminAudit(ctx, db.ListAdminAuditParams{Seq: last, Limit: int32(limit)})
+	rows, err := db.New(s.state).ListAdminAudit(ctx, db.ListAdminAuditParams{Seq: last, AllEvents: allEvents, PageSize: int32(limit)})
 	if err != nil {
 		return nil, err
 	}
@@ -55,6 +68,9 @@ func silenceAction(revision int64, expired bool) string {
 }
 
 func insertAudit(ctx context.Context, q *db.Queries, r AuditRecord) error {
+	if len(r.Actor) > 512 || !utf8.ValidString(r.Actor) || strings.IndexFunc(r.Actor, unicode.IsControl) >= 0 {
+		r.Actor = "redacted"
+	}
 	seq, err := q.NextSequence(ctx)
 	if err != nil {
 		return err
@@ -63,44 +79,4 @@ func insertAudit(ctx context.Context, q *db.Queries, r AuditRecord) error {
 		Seq: seq, AtNs: r.At.UnixNano(), Actor: r.Actor,
 		Action: r.Action, Resource: r.Resource, Revision: r.Revision,
 	})
-}
-
-func migrateAudit(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id, revision, expired, snapshot FROM silence_revisions`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-	var records []AuditRecord
-	for rows.Next() {
-		var r AuditRecord
-		var expired bool
-		var data []byte
-		if err := rows.Scan(&r.Resource, &r.Revision, &expired, &data); err != nil {
-			return err
-		}
-		var snapshot struct {
-			Actor     string    `json:"actor"`
-			UpdatedAt time.Time `json:"updatedAt"`
-		}
-		if err := json.Unmarshal(data, &snapshot); err != nil {
-			return err
-		}
-		r.At, r.Actor = snapshot.UpdatedAt, snapshot.Actor
-		r.Action = silenceAction(r.Revision, expired)
-		records = append(records, r)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	slices.SortFunc(records, func(a, b AuditRecord) int {
-		return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.Resource, b.Resource), cmp.Compare(a.Revision, b.Revision))
-	})
-	q := db.New(tx)
-	for _, r := range records {
-		if err := insertAudit(ctx, q, r); err != nil {
-			return err
-		}
-	}
-	return nil
 }

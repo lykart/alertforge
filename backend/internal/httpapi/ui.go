@@ -35,7 +35,8 @@ func (a Adapters) publicHandler(store reader, policies auth.Policies, version st
 		policies.OIDC.Register(mux)
 	}
 	if s, ok := store.(auditStore); ok && policies.Audit != nil {
-		mux.Handle("GET /api/v1/audit", protect(policies.Audit, auditHandler(s)))
+		mux.Handle("GET /api/v1/audit", auditHandler(s, policies.Audit, s.SilenceAudit))
+		mux.Handle("GET /api/v1/audit/events", auditHandler(s, policies.Audit, s.Audit))
 	}
 	mux.Handle("/api/v1/", a.readHandler(store, policies.API, version))
 	if s, ok := store.(silenceStore); ok {

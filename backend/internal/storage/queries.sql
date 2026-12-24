@@ -258,4 +258,6 @@ INSERT INTO admin_audit (seq, at_ns, actor, action, resource, revision)
 VALUES ($1, $2, $3, $4, $5, $6);
 
 -- name: ListAdminAudit :many
-SELECT * FROM admin_audit WHERE seq <= $1 ORDER BY seq DESC LIMIT $2;
+SELECT * FROM admin_audit WHERE seq <= sqlc.arg(seq)
+AND (CAST(sqlc.arg(all_events) AS BOOLEAN) OR action IN ('silence.create', 'silence.update', 'silence.expire'))
+ORDER BY seq DESC LIMIT sqlc.arg(page_size);

@@ -21,7 +21,7 @@ type Policy struct {
 	oidc      *OIDC
 }
 
-// Authorize returns zero on success or the HTTP status to send on failure.
+// Authorize returns zero on success. A 403 retains the verified subject for audit only.
 func (p *Policy) Authorize(r *http.Request) (Principal, int) {
 	if p.checks != nil {
 		select {
@@ -43,9 +43,16 @@ func (p *Policy) Authorize(r *http.Request) (Principal, int) {
 		return Principal{}, http.StatusUnauthorized
 	}
 	if !p.allowed(principal.Subject, groups) {
-		return Principal{}, http.StatusForbidden
+		return Principal{Subject: principal.Subject}, http.StatusForbidden
 	}
 	return principal, 0
+}
+
+func (p *Policy) AuditActor(principal Principal) string {
+	if principal.Subject == "" {
+		return "anonymous"
+	}
+	return p.kind + ":" + principal.Subject
 }
 
 func (p *Policy) allowed(subject string, groups []string) bool {

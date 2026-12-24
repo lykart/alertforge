@@ -21,6 +21,7 @@ const readinessTimeout = time.Second
 
 type backend interface {
 	reader
+	denialStore
 	Ready(context.Context) error
 	Collector() prometheus.Collector
 	Apply(context.Context, []storage.Input) error
@@ -72,27 +73,30 @@ func handler(ctx context.Context, version string, store backend, policies auth.P
 
 	mux := http.NewServeMux()
 	if policies.Reload != nil && adapters.Reload != nil {
-		mux.Handle("POST /-/reload", protect(policies.Reload, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
-			if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+		mux.HandleFunc("POST /-/reload", func(w http.ResponseWriter, r *http.Request) {
+			principal, ok := authorizeAdmin(w, r, store, policies.Reload, "config.reload", false)
+			if !ok {
+				return
+			}
+			actor := policies.Reload.AuditActor(principal)
+			if len(r.Header.Values("Origin")) != 0 || len(r.Header.Values("Sec-Fetch-Site")) != 0 {
+				recordDenial(r, store, actor, "config.reload")
 				http.Error(w, "browser reload denied", http.StatusForbidden)
 				return
 			}
-			if err := adapters.Reload(r.Context()); err != nil {
+			if err := adapters.Reload(r.Context(), actor); err != nil {
 				slog.Error("reload rejected", "reason", err)
 				http.Error(w, "reload failed", http.StatusInternalServerError)
 				return
 			}
 			w.WriteHeader(http.StatusOK)
-		})))
+		})
 	}
 	if policies.Ingest != nil {
 		mux.Handle("POST /api/v2/alerts", newIngest(store, policies.Ingest, registry, adapters))
 	}
 	mux.Handle("GET /metrics", protect(policies.Metrics, promhttp.HandlerFor(registry, promhttp.HandlerOpts{MaxRequestsInFlight: 4})))
-	health := protect(policies.Probes, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
+	health := protect(policies.Probes, http.HandlerFunc(probeOK))
 	mux.Handle("GET /healthz", health)
 	mux.Handle("GET /-/healthy", health)
 	ready := protect(policies.Probes, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -106,11 +110,19 @@ func handler(ctx context.Context, version string, store backend, policies auth.P
 			http.Error(w, "state storage unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		probeOK(w, r)
 	}))
 	mux.Handle("GET /readyz", ready)
 	mux.Handle("GET /-/ready", ready)
 	return mux
+}
+
+func probeOK(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/-/healthy" || r.URL.Path == "/-/ready" {
+		_, _ = w.Write([]byte("OK"))
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 func newServer(h http.Handler) *http.Server {

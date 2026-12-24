@@ -31,6 +31,8 @@ build with the same version was an unpublished development milestone.
   send-only Telegram. Delivery is disabled by default.
 - Include member counts, alert descriptions, elapsed time and direct
   [incident links](examples/notifications/README.md#incidents) in Telegram templates.
+- Avoid duplicate firing updates when an incident enters or leaves
+  recovery with the same members, labels and severity.
 - Persist notification jobs and timers across restarts. Pace receivers
   independently and retry live firing jobs up to eight times. Omit
   resolutions for known undelivered openings. See [delivery limits and
@@ -59,10 +61,12 @@ build with the same version was an unpublished development milestone.
 
 - Configure browser and service access independently. Use OIDC, scoped
   roles, Basic, bearer tokens or explicit anonymous access where supported.
-  Audit silence changes separately from alert history.
+  Audit silence changes, successful reloads and authenticated administrative
+  denials separately from alert history. The System page uses the extended
+  `/api/v1/audit/events` feed; `/api/v1/audit` retains its silence-only contract.
 - Basic users require bcrypt cost **10–14**. Regenerate weaker hashes before
   upgrading. Update `golang.org/x/net` to v0.64.0 for GO-2026-7051 and
   check Go and npm advisories in CI.
-- Storage requires **schema 8**. SQLite migrates on startup. PostgreSQL and
+- Storage starts at **schema 1**. SQLite migrates on startup. PostgreSQL and
   hybrid installations require explicit migration. Follow the [upgrade and
   rollback instructions](docs/guides/install.md#storage-upgrades-and-rollback).

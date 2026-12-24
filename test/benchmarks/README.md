@@ -3,6 +3,16 @@
 See [concurrent senders and live webhook delivery](live.md) for admission
 limits and per-alert notification coverage that the shadow trials do not measure.
 
+The raw samples retain their original development build IDs. After history
+consolidation, use the following commits to check out the identical source
+trees. The IDs identify measurements, not public release versions.
+
+| Recorded ID | Checkout | Workload |
+|---|---|---|
+| `0185576` | `2db03ef8daf9` | Baseline |
+| `4883829` | `02d04aef0764` | Optimized |
+| `cfa233d` | `d918b247d7c3` | Live delivery follow-up |
+
 ## Optimized AlertForge (4883829)
 
 The original measurements below use 0185576. The follow-up used the same
@@ -47,11 +57,11 @@ after each refresh. With one ingress node, verification took 0.49–0.51 s,
 including client startup and polling. Compression gains depend on payload
 repetition. [Raw counters](results/optimized-gossip.json)
 
-Use the reproduction steps below with revision `4883829`, adding
+Use the reproduction steps below with revision `02d04aef0764`, adding
 `--optimized --af-only` to both burst and paced `standalone.py` commands
 and choosing new output names. Run `restart.py` with the updated binary.
 The historical `--control` and default profiles retain the old expectations.
-For network traffic, run `python3 test/benchmarks/gossip.py --revision 4883829 --af-only --output "$OUT/optimized-gossip.json"`.
+For network traffic, run `python3 test/benchmarks/gossip.py --revision 02d04aef0764 --af-only --output "$OUT/optimized-gossip.json"`.
 
 ## Baseline (0185576)
 
@@ -192,7 +202,7 @@ Single ingress reduced AlertForge inter-node TX by 28% versus its own
 fanout run. This does not measure total sender plus cluster bandwidth.
 
 Run `python3 test/benchmarks/gossip.py` with local Docker and commit
-`0185576` available in Git history. The script builds that pinned revision
+`2db03ef8daf9` available in Git history. The script builds that pinned revision
 and replaces [the cluster samples](results/gossip.json).
 
 ## Reproduce

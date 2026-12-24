@@ -64,8 +64,25 @@ func (s *Store) Suppression(ctx context.Context) (SuppressionView, error) {
 }
 
 func (s *Store) ConfigureNotifications(ctx context.Context, p NotificationPlanner, now time.Time) error {
+	return s.configureNotifications(ctx, p, now, "")
+}
+
+func (s *Store) ReloadNotifications(ctx context.Context, p NotificationPlanner, now time.Time, actor string) error {
+	if actor == "" {
+		return errors.New("missing reload actor")
+	}
+	return s.configureNotifications(ctx, p, now, actor)
+}
+
+func (s *Store) configureNotifications(ctx context.Context, p NotificationPlanner, now time.Time, actor string) error {
 	var locked bool
 	err := transaction(ctx, s.state, func(q *db.Queries) error {
+		if actor != "" {
+			err := insertAudit(ctx, q, AuditRecord{At: now, Actor: actor, Action: "config.reload", Resource: "notifications"})
+			if err != nil || p == nil {
+				return err
+			}
+		}
 		// Take the writer lock first; keep readers on the old planner until commit.
 		s.plannerMu.Lock()
 		locked = true

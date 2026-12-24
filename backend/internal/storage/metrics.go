@@ -13,6 +13,22 @@ import (
 	"github.com/lykart/alertforge/internal/storage/db"
 )
 
+func (m *storageMetrics) collectRouting(ctx context.Context, ch chan<- prometheus.Metric) {
+	planner := m.store.currentPlanner()
+	selected, muted, available := 0, 0, planner == nil
+	if p, ok := planner.(interface{ RoutingCounts() (int, int, bool) }); ok {
+		selected, muted, available = p.RoutingCounts()
+	}
+	if available {
+		ch <- prometheus.MustNewConstMetric(m.selected, prometheus.GaugeValue, float64(selected))
+		ch <- prometheus.MustNewConstMetric(m.muted, prometheus.GaugeValue, float64(muted))
+	}
+	var failed int
+	if err := m.store.state.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (SELECT 1 FROM notifications WHERE status = 'failed') THEN 1 ELSE 0 END`).Scan(&failed); err == nil {
+		ch <- prometheus.MustNewConstMetric(m.failed, prometheus.GaugeValue, float64(failed))
+	}
+}
+
 func (m *storageMetrics) collectDatabaseSize(ctx context.Context, ch chan<- prometheus.Metric, pool *sql.DB, role string) {
 	if size := databaseSize(ctx, pool); size != nil {
 		ch <- prometheus.MustNewConstMetric(m.size, prometheus.GaugeValue, float64(*size), role)

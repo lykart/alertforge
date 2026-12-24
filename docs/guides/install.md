@@ -97,8 +97,11 @@ UID and the data directory must be writable by it.
 
 ## Storage, upgrades and rollback
 
-AlertForge requires schema 8 for administrative audit even
-when audit reads are disabled. See [access](access.md) and
+The initial public schema is version 1, including administrative audit.
+Development databases with the old eight-step migration history need an
+offline conversion before starting this build. See
+[the initial schema decision](../adr/0040-initial-schema.md).
+Never run the preview binary on a converted database. See [access](access.md) and
 [offline transfer](transfer.md). Back up incident, routing and suppression policies
 alongside the server configuration.
 For Basic authentication, [regenerate bcrypt hashes below cost 10](../reference/configuration.md#access-policies)

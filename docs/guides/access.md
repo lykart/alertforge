@@ -102,11 +102,26 @@ be omitted, use OIDC roles or explicitly use `none` for public access.
 
 ## Administrative history
 
-System shows the audit log when enabled. Query `GET /api/v1/audit?limit=20`
-and pass `next` as `before` for the next page (maximum 100). State records
-each committed silence creation, edit and expiry with sequence, time, actor,
-resource ID and revision. Anonymous writes have actor `anonymous`.
-Schema 8 imports existing revisions. Records persist independently of
-History retention. No comments, matchers, session IDs or tokens are copied.
-This log covers successful administrative changes, not login attempts,
-read access, configuration file edits or offline commands.
+Query `GET /api/v1/audit/events?limit=20` for all administrative events.
+`GET /api/v1/audit` returns only committed silence creations, edits and
+expirations, with the original actor, silence ID and revision. Both require
+`auth.audit`. Pass `next` as `before` for the next page (maximum 100).
+State retains these records independently of History retention.
+
+The additional events have revision zero:
+
+- `config.reload` on `notifications` records a successful HTTP reload or
+  SIGHUP. The audit entry commits with the notification replan. If the
+  transaction fails, the process keeps its previous configuration.
+- `access.denied` identifies the attempted operation: `silence.write`
+  (v1 and v2), `config.reload` or `audit.read` (either endpoint).
+  Only authenticated role or browser write restrictions produce entries.
+  If State cannot record a denial, the request stays forbidden and the
+  server logs the operation without request details.
+
+These events use the verified `basic:username`, `bearer:source-id` or
+`oidc:sub`, `system:sighup` for signals, or `anonymous` for a public
+reload. Invalid, control-containing or oversized actors are `redacted`.
+No request bodies, URL parameters, credentials or session IDs are copied.
+Missing or invalid credentials, anonymous denials, permission probes,
+successful reads and rejected configuration files do not add records.

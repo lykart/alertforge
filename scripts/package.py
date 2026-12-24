@@ -37,7 +37,9 @@ def build(repo, version):
     def run(*args):
         subprocess.run(args, cwd=repo, check=True)
 
-    run("git", "clone", "--quiet", "--no-tags", "--single-branch", str(ROOT), ".")
+    run("git", "clone", "--quiet", "--no-tags", "--no-checkout", str(ROOT), ".")
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    run("git", "checkout", "--quiet", "--detach", revision)
     run("git", "remote", "set-url", "origin", "https://github.com/lykart/alertforge.git")
     if version:
         run("git", "tag", "v" + version)
@@ -73,8 +75,9 @@ def build(repo, version):
             required.update(path.relative_to(repo).as_posix() for path in (repo / "examples/production").rglob("*")
                             if path.is_file() and path.name != ".gitignore")
             private = {"IMPLEMENTATION.md", "security_best_practices_report.md", ".env"}
-            if not required <= names or any(Path(n).name in private or
-                                             Path(n).suffix in {".db", ".dsn", ".key", ".log"} for n in names):
+            if not required <= names or any(Path(n).name in private or Path(n).name.startswith(".env.") or
+                                             Path(n).suffix.lower() in {".db", ".dsn", ".key", ".log", ".pem"} or
+                                             ".sqlite" in Path(n).name.lower() for n in names):
                 raise RuntimeError(f"Unexpected contents: {archive.name}")
             if target == native:
                 install = dist / "trial"
@@ -104,6 +107,9 @@ def build(repo, version):
     if user != "65532:65532":
         raise RuntimeError("Unexpected image user")
     run("docker", "run", "--rm", "--read-only", image, "validate")
+    if subprocess.check_output(["docker", "run", "--rm", "--read-only", image, "version"],
+                               text=True).strip() != f"alertforge {version}":
+        raise RuntimeError("Unexpected image version")
     saved = dist / f"alertforge_{version}_image_linux_{arch}.tar.gz"
     with gzip.open(saved, "wb", compresslevel=6) as output:
         with subprocess.Popen(["docker", "save", image], stdout=subprocess.PIPE) as proc:
@@ -120,8 +126,8 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as work:
             build(Path(work), None)
         sys.exit(0)
-    if len(sys.argv) != 2 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", sys.argv[1]):
-        sys.exit("Expected a numeric release version, e.g. 0.1.0")
+    if len(sys.argv) != 2 or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-rc\.[1-9][0-9]*)?", sys.argv[1]):
+        sys.exit("Expected a release version, e.g. 0.1.0 or 0.1.0-rc.1")
     version = sys.argv[1]
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
         sys.exit("Commit changes before packaging")

@@ -2,14 +2,9 @@ package storage
 
 import (
 	"errors"
-	"io/fs"
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/pressly/goose/v3"
-
-	"github.com/lykart/alertforge/internal/storage/db"
 )
 
 func TestAudit(t *testing.T) {
@@ -51,6 +46,15 @@ func checkAudit(t *testing.T, cfg Config) {
 	if _, err := s.ExpireSilence(ctx, first.ID, second.Revision, "carol", at); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.RecordDenial(ctx, "basic:reader", "audit.read", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReloadNotifications(ctx, &rejectingSilencePlanner{}, at, "basic:operator"); !errors.Is(err, ErrNotificationLimit) || s.currentPlanner() != nil {
+		t.Fatalf("rejected reload: %v", err)
+	}
+	if err := s.ReloadNotifications(ctx, mutedPlanner{}, at, "system:sighup"); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -59,15 +63,20 @@ func checkAudit(t *testing.T, cfg Config) {
 		t.Fatal(err)
 	}
 	want := []AuditRecord{
+		{5, at, "system:sighup", "config.reload", "notifications", 0},
+		{4, at, "basic:reader", "access.denied", "audit.read", 0},
 		{3, at, "carol", "silence.expire", first.ID, 3},
 		{2, at, "bob", "silence.update", first.ID, 2},
 		{1, at, "alice", "silence.create", first.ID, 1},
+	}
+	if got, err := s.SilenceAudit(ctx, 0, 2); err != nil || !slices.Equal(got, want[2:4]) {
+		t.Fatalf("silence pagination: %+v, %v", got, err)
 	}
 	for _, page := range []struct {
 		before int64
 		limit  int
 		want   []AuditRecord
-	}{{0, 101, want}, {0, 2, want[:2]}, {2, 2, want[2:]}, {1, 1, nil}} {
+	}{{0, 101, want}, {0, 2, want[:2]}, {4, 3, want[2:]}, {1, 1, nil}} {
 		got, err := s.Audit(ctx, page.before, page.limit)
 		if err != nil || !slices.Equal(got, page.want) {
 			t.Fatalf("before %d limit %d: %+v, %v", page.before, page.limit, got, err)
@@ -83,58 +92,20 @@ func checkAudit(t *testing.T, cfg Config) {
 	}
 }
 
-func TestAuditUpgrade(t *testing.T) {
-	testStorageBackends(t, func(t *testing.T, cfg Config) {
-		ctx := t.Context()
-		s, err := openStorage(cfg, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = s.Close() }()
-		files, err := fs.Sub(storageMigrations, "migrations")
-		if err != nil {
-			t.Fatal(err)
-		}
-		dialect := goose.DialectSQLite3
-		if cfg.PostgresDSN != "" {
-			dialect = goose.DialectPostgres
-		}
-		provider, err := goose.NewProvider(dialect, s.state, files, goose.WithDisableGlobalRegistry(true))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := provider.UpTo(ctx, 7); err != nil {
-			t.Fatal(err)
-		}
-		q := db.New(s.state)
-		if _, err := q.NextSequence(ctx); err != nil {
-			t.Fatal(err)
-		}
-		const snapshot = `{"actor":"alice","updatedAt":"2026-01-01T00:00:00.000000123Z","comment":"private"}`
-		for _, id := range []string{"b", "a"} {
-			if err := q.InsertSilence(ctx, db.InsertSilenceParams{ID: id, Revision: 1, Snapshot: snapshot}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := q.SupersedeSilence(ctx, db.SupersedeSilenceParams{ID: "a", Revision: 1}); err != nil {
-			t.Fatal(err)
-		}
-		if err := q.InsertSilence(ctx, db.InsertSilenceParams{ID: "a", Revision: 2, Expired: true, Snapshot: snapshot}); err != nil {
-			t.Fatal(err)
-		}
-		for range 2 {
-			if err := Migrate(ctx, cfg); err != nil {
-				t.Fatal(err)
-			}
-		}
-		at := time.Date(2026, 1, 1, 0, 0, 0, 123, time.UTC)
-		want := []AuditRecord{
-			{4, at, "alice", "silence.create", "b", 1},
-			{3, at, "alice", "silence.expire", "a", 2},
-			{2, at, "alice", "silence.create", "a", 1},
-		}
-		if got, err := s.Audit(ctx, 0, 101); err != nil || !slices.Equal(got, want) {
-			t.Fatalf("backfill: %+v, %v", got, err)
-		}
-	})
+func TestAuditActorAndReloadFailure(t *testing.T) {
+	ctx := t.Context()
+	s := recordingSQLite(t)
+	at := time.Unix(1800000000, 0).UTC()
+	if err := s.RecordDenial(ctx, "oidc:private\x00subject", "audit.read", at); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.Audit(ctx, 0, 1); err != nil || len(rows) != 1 || rows[0].Actor != "redacted" {
+		t.Fatal("unsafe audit actor")
+	}
+	if _, err := s.state.ExecContext(ctx, `CREATE TRIGGER reject_audit BEFORE INSERT ON admin_audit BEGIN SELECT RAISE(ABORT, 'unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReloadNotifications(ctx, mutedPlanner{}, at, "system:sighup"); err == nil || s.currentPlanner() != nil {
+		t.Fatal("published reload without audit")
+	}
 }

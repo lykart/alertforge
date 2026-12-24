@@ -47,28 +47,10 @@ type v2Silence struct {
 func registerV2Silences(mux *http.ServeMux, store silenceStore, policies auth.Policies) {
 	slots := make(chan struct{}, 2)
 	handle := func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
 		write := r.Method == http.MethodPost || r.Method == http.MethodDelete
-		policy := policies.API
-		if write {
-			policy = policies.Silences
-		}
-		if policy == nil {
-			http.NotFound(w, r)
+		actor, ok := authorizeSilence(w, r, store, policies, write, validV2SilenceOrigin)
+		if !ok {
 			return
-		}
-		if write && !validV2SilenceOrigin(r) {
-			http.Error(w, "Forbidden write", http.StatusForbidden)
-			return
-		}
-		principal, status := authorize(w, r, policy)
-		if status != 0 {
-			http.Error(w, http.StatusText(status), status)
-			return
-		}
-		actor := principal.Subject
-		if actor == "" {
-			actor = "anonymous"
 		}
 		select {
 		case slots <- struct{}{}:

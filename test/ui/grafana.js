@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 const base = `http://127.0.0.1:${process.env.GRAFANA_PORT || 3300}`;
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage({ viewport: { width: 1600, height: 1900 } });
+  const page = await browser.newPage({ viewport: { width: 1600, height: 2400 } });
   const proxy = `${base}/api/datasources/proxy/uid/alertforge-am/api/v2`;
   for (const resource of ["status", "alerts", "alerts/groups", "receivers", "silences"]) {
     const response = await page.request.get(`${proxy}/${resource}`);
@@ -31,15 +31,15 @@ try {
   for (const value of ["Online", "AlertForgeDemo", "firing", "vmalert"]) {
     await page.getByText(value, { exact: true }).first().waitFor({ timeout: 65000 });
   }
-  if (series.size !== 6 || tables.size !== 2) {
+  if (series.size !== 10 || tables.size !== 2) {
     await page.waitForEvent("requestfinished", {
-      predicate: () => series.size === 6 && tables.size === 2,
+      predicate: () => series.size === 10 && tables.size === 2,
       timeout: 65000,
     });
   }
-  assert.equal(series.size, 6, "Expected data for all six Prometheus panels");
+  assert.equal(series.size, 10, "Expected data for all ten Prometheus panels");
   assert.equal(tables.size, 2, "Expected data for both Infinity tables");
-  console.log("Grafana: six Prometheus panels and both Infinity tables returned demo data");
+  console.log("Grafana: ten Prometheus panels and both Infinity tables returned demo data");
 } finally {
   await browser.close();
 }

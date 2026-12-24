@@ -43,22 +43,24 @@ function Audit() {
   const request = useInfiniteQuery({
     queryKey: ['audit'],
     initialPageParam: undefined as number | undefined,
-    queryFn: async ({pageParam: before, signal}) => unwrap(await api.GET('/api/v1/audit', {params: {query: {before}}, signal})),
+    queryFn: async ({pageParam: before, signal}) => unwrap(await api.GET('/api/v1/audit/events', {params: {query: {before}}, signal})),
     getNextPageParam: page => page.next,
   })
   const actions = {
     'silence.create': t('Silence created', 'Заглушение создано'),
     'silence.update': t('Silence updated', 'Заглушение изменено'),
     'silence.expire': t('Silence expired', 'Заглушение завершено'),
+    'access.denied': t('Access denied', 'Доступ запрещён'),
+    'config.reload': t('Configuration reloaded', 'Конфигурация перезагружена'),
   }
   const rows = request.data?.pages.flatMap(page => page.data) ?? []
   return <section className={`${panel} space-y-3 p-3`}>
-    <Heading title={t('Audit log', 'Журнал аудита')} description={t('Administrative changes', 'Действия администраторов')} request={request} />
+    <Heading title={t('Audit log', 'Журнал аудита')} description={t('Administrative actions and access denials', 'Действия администраторов и отказы в доступе')} request={request} />
     {(!rows.length || request.error) && <Feedback request={request} empty={t('No changes recorded.', 'Изменений пока нет.')} />}
     <ol className="divide-y text-xs">
       {rows.map(row => <li key={row.sequence} className="flex flex-wrap gap-x-4 gap-y-1 py-2 wrap-anywhere">
         <Timestamp value={row.at} /><b>{actions[row.action]}</b><span>{row.actor}</span>
-        <code className="text-muted-foreground">{row.resource} · #{row.revision}</code>
+        <code className="text-muted-foreground">{row.resource}{row.revision > 0 && ` · #${row.revision}`}</code>
       </li>)}
     </ol>
     {request.hasNextPage && <button className={button} disabled={request.isFetching} onClick={() => request.fetchNextPage()}>{t('Load more', 'Загрузить ещё')}</button>}

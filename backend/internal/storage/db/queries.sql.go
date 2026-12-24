@@ -538,16 +538,19 @@ func (q *Queries) InvalidateNotifications(ctx context.Context, arg InvalidateNot
 }
 
 const listAdminAudit = `-- name: ListAdminAudit :many
-SELECT seq, at_ns, actor, action, resource, revision FROM admin_audit WHERE seq <= $1 ORDER BY seq DESC LIMIT $2
+SELECT seq, at_ns, actor, action, resource, revision FROM admin_audit WHERE seq <= $1
+AND (CAST($2 AS BOOLEAN) OR action IN ('silence.create', 'silence.update', 'silence.expire'))
+ORDER BY seq DESC LIMIT $3
 `
 
 type ListAdminAuditParams struct {
-	Seq   int64
-	Limit int32
+	Seq       int64
+	AllEvents bool
+	PageSize  int32
 }
 
 func (q *Queries) ListAdminAudit(ctx context.Context, arg ListAdminAuditParams) ([]AdminAudit, error) {
-	rows, err := q.db.QueryContext(ctx, listAdminAudit, arg.Seq, arg.Limit)
+	rows, err := q.db.QueryContext(ctx, listAdminAudit, arg.Seq, arg.AllEvents, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}

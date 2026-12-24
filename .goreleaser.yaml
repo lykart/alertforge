@@ -1,5 +1,7 @@
 version: 2
 project_name: alertforge
+release:
+  disable: true
 before:
   hooks:
     - task frontend:build
@@ -71,4 +73,5 @@ archives:
       - deploy/compose/configs/hybrid.yaml
       - deploy/compose/configs/postgres.yaml
 checksum:
+  algorithm: sha256
   name_template: checksums.txt

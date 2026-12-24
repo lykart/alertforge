@@ -3,6 +3,8 @@ package routing
 import (
 	"container/heap"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/lykart/alertforge/internal/alert"
 	"github.com/lykart/alertforge/internal/history"
+	"github.com/lykart/alertforge/internal/incident"
 	"github.com/lykart/alertforge/internal/replay"
 	"github.com/lykart/alertforge/internal/storage"
 )
@@ -83,15 +86,21 @@ func readError(err error) error {
 }
 
 type binding struct{ route, id string }
+type incidentRevision struct {
+	Digest   string
+	Sequence int64
+}
+
 type engine struct {
 	schedule
-	policy   *Policy
-	bindings map[binding]*group
-	alerts   map[string]history.Change
-	coverage map[string]int
-	members  map[string][]string
-	unrouted map[string]Subject
-	routed   map[string]bool
+	policy    *Policy
+	bindings  map[binding]*group
+	alerts    map[string]history.Change
+	coverage  map[string]int
+	members   map[string][]string
+	revisions map[string]incidentRevision
+	unrouted  map[string]Subject
+	routed    map[string]bool
 }
 
 func newEngine(p *Policy, from, to time.Time, warnings []string) *engine {
@@ -197,9 +206,31 @@ func (e *engine) applyIncident(ctx context.Context, at time.Time, d storage.Deci
 			break
 		}
 	}
-	sub := Subject{ID: i.ID, Name: i.Rule, SourceID: source, Sequence: d.Sequence}
+	eligible := i.State == "active" || i.State == "recovering"
+	sequence := d.Sequence
+	if eligible {
+		// Keep delivery evidence stable across recovery while evaluating the actual state below.
+		raw, err := json.Marshal(struct {
+			incident.Group
+			Severity string
+		}{i.Group, i.Severity})
+		if err != nil {
+			return err
+		}
+		digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+		if prev := e.revisions[i.ID]; prev.Digest == digest {
+			sequence = prev.Sequence
+		}
+		if e.revisions == nil {
+			e.revisions = make(map[string]incidentRevision)
+		}
+		e.revisions[i.ID] = incidentRevision{digest, sequence}
+	} else {
+		delete(e.revisions, i.ID)
+	}
+	sub := Subject{ID: i.ID, Name: i.Rule, SourceID: source, Sequence: sequence}
 	c := history.Change{Kind: "incident", Sequence: d.Sequence, ObservedAt: i.UpdatedAt, Alert: history.Alert{ID: i.ID, SourceID: source, Labels: labels, Annotations: map[string]string{}, Status: alert.Status(i.State)}}
-	selected, err := e.route(ctx, at, "incident", sub, c, i.State == "active" || i.State == "recovering")
+	selected, err := e.route(ctx, at, "incident", sub, c, eligible)
 	if err != nil {
 		return err
 	}
@@ -329,7 +360,9 @@ func (e *engine) route(ctx context.Context, at time.Time, target string, sub Sub
 		if e.planning {
 			continue
 		}
-		d.Subjects = []Subject{sub}
+		evidence := sub
+		evidence.Sequence = c.Sequence
+		d.Subjects = []Subject{evidence}
 		if err := e.emit(d); err != nil {
 			return false, err
 		}

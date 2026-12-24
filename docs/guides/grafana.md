@@ -50,6 +50,13 @@ rule. It binds Grafana to loopback port 3300 (`GRAFANA_PORT` overrides it)
 and AlertForge to loopback port 29093. Stopping preserves database volumes.
 The older monitoring example on port 9093 is independent.
 
+The routing panels count distinct subjects selected before suppression and
+subjects with suppression reasons in the last locally cached evaluation.
+They are independent counts, not a delivery total. Disabled routing reports
+zero; an unavailable plan omits both samples. Do not sum replicas.
+Active jobs are pending, retrying or sending. The failures indicator stays
+on while any failed job is retained, even after the receiver recovers.
+
 The demo allows anonymous Grafana viewers. A viewer with data source query
 access can read more than the displayed panels. For a shared installation,
 use authenticated Grafana access, restrict data source permissions, and

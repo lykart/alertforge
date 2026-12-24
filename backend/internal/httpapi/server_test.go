@@ -17,6 +17,7 @@ import (
 
 type testStore struct {
 	reader
+	denialStore
 	ready  func(context.Context) error
 	metric prometheus.Collector
 	apply  func(context.Context, []storage.Input) error

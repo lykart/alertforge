@@ -258,10 +258,12 @@ schedules:
 `))
 	must(err)
 	cfg := storage.Config{SQLitePath: filepath.Join(t.TempDir(), "state.db")}
+	var planner Planner
 	open := func(at int) *storage.Store {
 		s, err := storage.Open(ctx, cfg)
 		must(err)
-		must(s.ConfigureNotifications(ctx, Planner{Policy: p, Mode: "test", Suppression: policy}, instant(at)))
+		planner = Planner{Policy: p, Mode: "test", Suppression: policy}.WithCache()
+		must(s.ConfigureNotifications(ctx, planner, instant(at)))
 		return s
 	}
 	s := open(0)
@@ -317,9 +319,15 @@ schedules:
 	if len(view.Muted) != 2 || len(view.Muted[j.Subjects[0].ID])+len(view.Muted[j.Subjects[1].ID]) != 3 {
 		t.Fatalf("overlap: %+v", view)
 	}
+	if selected, muted, ok := planner.RoutingCounts(); !ok || selected != 2 || muted != 2 {
+		t.Fatalf("overlapping suppression counts: %d %d %v", selected, muted, ok)
+	}
 	check(6, "", 0)
 	check(9, "open", 1)
 	check(12, "update", 2)
+	if selected, muted, ok := planner.RoutingCounts(); !ok || selected != 2 || muted != 0 {
+		t.Fatalf("after unmute: %d %d %v", selected, muted, ok)
+	}
 	check(17, "repeat", 2)
 	check(60, "", 0)
 }

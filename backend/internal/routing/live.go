@@ -62,6 +62,16 @@ func (p Planner) WithCache() Planner {
 	return p
 }
 
+// RoutingCounts describes the last local evaluation, not delivery receipts.
+func (p Planner) RoutingCounts() (selected, muted int, available bool) {
+	if p.cache != nil {
+		if plan := p.cache.Load(); plan != nil {
+			return len(plan.state.Receivers), len(plan.state.Muted), true
+		}
+	}
+	return 0, 0, false
+}
+
 func (p Planner) Validate() error {
 	if err := p.Policy.validateIntervals(p.Suppression); err != nil {
 		return err
@@ -93,15 +103,16 @@ type checkpoint struct {
 }
 
 type plannerState struct {
-	Inhibited     map[string]map[string]Subject `json:",omitempty"`
-	AppendCount   int                           `json:",omitempty"`
-	FirstOpen     map[string]bool               `json:",omitempty"`
-	Unmuted       map[string]string             `json:",omitempty"`
-	Muted         map[string][]string           `json:",omitempty"`
-	Version, Mode string
-	Destination   string                     `json:",omitempty"`
-	Inputs        map[string]deliveryPayload `json:",omitempty"`
-	Groups        map[string]groupState
+	IncidentRevisions map[string]incidentRevision   `json:",omitempty"`
+	Inhibited         map[string]map[string]Subject `json:",omitempty"`
+	AppendCount       int                           `json:",omitempty"`
+	FirstOpen         map[string]bool               `json:",omitempty"`
+	Unmuted           map[string]string             `json:",omitempty"`
+	Muted             map[string][]string           `json:",omitempty"`
+	Version, Mode     string
+	Destination       string                     `json:",omitempty"`
+	Inputs            map[string]deliveryPayload `json:",omitempty"`
+	Groups            map[string]groupState
 }
 
 type groupState struct {
@@ -208,7 +219,13 @@ func (p Planner) plan(ctx context.Context, previous string, at time.Time, alerts
 			e.plan(g, at)
 		}
 	}
+	if len(incidents) > 0 {
+		e.revisions = make(map[string]incidentRevision, len(incidents))
+	}
 	for _, d := range incidents {
+		if prior, ok := old.IncidentRevisions[d.Incident.ID]; ok {
+			e.revisions[d.Incident.ID] = prior
+		}
 		if err := e.applyIncident(ctx, at, d, nil); err != nil {
 			return "", time.Time{}, batch, err
 		}
@@ -532,6 +549,7 @@ func (p Planner) plan(ctx context.Context, previous string, at time.Time, alerts
 		next.AppendCount = max(total, len(alerts))
 	}
 	next.Unmuted = unmuted
+	next.IncidentRevisions = e.revisions
 	next.FirstOpen = firstOpen
 	next.Inhibited = inhibited
 	for id, members := range inhibited {

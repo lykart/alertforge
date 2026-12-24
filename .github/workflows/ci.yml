@@ -10,7 +10,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,7 +26,9 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: go install github.com/go-task/task/v3/cmd/task@v3.55.0
+      - run: bash scripts/install-goreleaser.sh
       - run: task check
+      - run: task test:package
       - run: task website:build
       - run: task test:security
       - run: task test:ui
@@ -37,6 +39,16 @@ jobs:
       - run: task test:ha
       - run: task restore-test
       - run: task test:upgrade
+      - name: Rehearse upgrade from the last preview schema
+        shell: bash
+        run: |
+          initial=$(git log --diff-filter=A --format=%H -- backend/internal/storage/migrations/00001_initial.sql)
+          [[ "$initial" =~ ^[0-9a-f]+$ ]]
+          preview=$(mktemp -d)
+          trap 'rm -rf "$preview"' EXIT
+          git archive "$initial^" -- backend | tar -x -C "$preview"
+          go build -C "$preview/backend" -o "$preview/alertforge" ./cmd/alertforge
+          ALERTFORGE_PREVIOUS_BIN="$preview/alertforge" task test:upgrade
       - run: task e2e
       - run: task image
       - run: docker compose run --rm alertforge validate

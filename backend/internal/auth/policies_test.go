@@ -34,8 +34,12 @@ func TestScopedPermissions(t *testing.T) {
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.SetBasicAuth(tc.user, "sample-password")
-		if _, status := tc.policy.Authorize(r); status != tc.want {
+		who, status := tc.policy.Authorize(r)
+		if status != tc.want {
 			t.Fatalf("%s: got %d want %d", tc.user, status, tc.want)
+		}
+		if status == http.StatusForbidden && (tc.policy.AuditActor(who) != "basic:"+tc.user || who.SourceID != "") {
+			t.Fatal("expected verified subject without sender identity")
 		}
 	}
 }

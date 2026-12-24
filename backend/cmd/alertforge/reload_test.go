@@ -9,7 +9,37 @@ import (
 	"testing"
 
 	"github.com/lykart/alertforge/internal/config"
+	"github.com/lykart/alertforge/internal/storage"
 )
+
+func TestReloadAudit(t *testing.T) {
+	ctx := t.Context()
+	path := policyFile(t, `kind: Configuration
+server: {listen: ':9093'}
+storage: {state: {path: state.db}}
+`)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := storage.Open(ctx, storage.Config{SQLitePath: filepath.Join(t.TempDir(), "state.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	r := notificationRuntime{current: &notificationConfig{}, store: store}
+	if err := r.reload(ctx, path, cfg, "system:sighup"); err != nil {
+		t.Fatal(err)
+	}
+	current := r.current
+	if err := r.reload(ctx, path+".missing", cfg, "basic:operator"); err == nil || current != r.current {
+		t.Fatal("accepted invalid reload")
+	}
+	rows, err := store.Audit(ctx, 0, 10)
+	if err != nil || len(rows) != 1 || rows[0].Actor != "system:sighup" || rows[0].Action != "config.reload" {
+		t.Fatal("expected only successful signal reload")
+	}
+}
 
 func policyFile(t *testing.T, body string) string {
 	t.Helper()

@@ -30,7 +30,7 @@ type Adapters struct {
 	NotificationMode   string
 	RoutePrefix        string
 	CORSOrigin         string
-	Reload             func(context.Context) error
+	Reload             func(context.Context, string) error
 	Current            func() Adapters
 	Cluster            *Cluster
 	AlertmanagerIngest bool

@@ -61,6 +61,7 @@ storage:
 auth:
   default: {{type: none}}
   silences: {{type: none}}
+  reload: {{type: none}}
 notifications:
   mode: shadow
   policy_file: routes.yaml
@@ -98,6 +99,13 @@ def instant(value):
 
 
 def compare(am, af):
+    for method, path in (("GET", "/-/healthy"), ("HEAD", "/-/healthy"),
+                         ("GET", "/-/ready"), ("HEAD", "/-/ready"), ("POST", "/-/reload")):
+        expected = request(am, method, path)
+        actual = request(af, method, path)
+        check(expected[0] == 200 and actual == expected, f"{method} {path}: {expected} vs {actual}")
+        print(f"management: {method} {path} status and body match")
+
     def case(name, method, path, expected, payload=None):
         paths = path if isinstance(path, tuple) else (path, path)
         payloads = payload if isinstance(payload, tuple) else (payload, payload)

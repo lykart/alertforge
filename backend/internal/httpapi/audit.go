@@ -3,21 +3,61 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
 
+	"github.com/lykart/alertforge/internal/auth"
 	"github.com/lykart/alertforge/internal/storage"
 )
 
-type auditStore interface {
-	Audit(context.Context, int64, int) ([]storage.AuditRecord, error)
+type denialStore interface {
+	RecordDenial(context.Context, string, string, time.Time) error
 }
 
-func auditHandler(s auditStore) http.Handler {
+type auditStore interface {
+	denialStore
+	Audit(context.Context, int64, int) ([]storage.AuditRecord, error)
+	SilenceAudit(context.Context, int64, int) ([]storage.AuditRecord, error)
+}
+
+func authorizeAdmin(w http.ResponseWriter, r *http.Request, s denialStore, policy *auth.Policy, resource string, blocked bool) (auth.Principal, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	principal, status := policy.Authorize(r)
+	if blocked {
+		status = http.StatusForbidden
+	}
+	if status == 0 {
+		return principal, true
+	}
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", policy.Challenge)
+	}
+	if status == http.StatusForbidden {
+		recordDenial(r, s, policy.AuditActor(principal), resource)
+	}
+	http.Error(w, http.StatusText(status), status)
+	return auth.Principal{}, false
+}
+
+func recordDenial(r *http.Request, s denialStore, actor, resource string) {
+	if actor == "anonymous" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
+	defer cancel()
+	if err := s.RecordDenial(ctx, actor, resource, time.Now().UTC()); err != nil {
+		slog.Error("cannot persist authorization denial", "resource", resource)
+	}
+}
+
+func auditHandler(s auditStore, policy *auth.Policy, list func(context.Context, int64, int) ([]storage.AuditRecord, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
+		if _, ok := authorizeAdmin(w, r, s, policy, "audit.read", false); !ok {
+			return
+		}
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			http.Error(w, "Invalid query", http.StatusBadRequest)
@@ -39,7 +79,7 @@ func auditHandler(s auditStore) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
-		rows, err := s.Audit(ctx, before, limit+1)
+		rows, err := list(ctx, before, limit+1)
 		if err != nil {
 			http.Error(w, "Audit unavailable", http.StatusServiceUnavailable)
 			return

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Run from the checkout with Python 3, Go, Docker and a built bin/alertforge."""
+"""Exercise the initial schema, preview compatibility and backup rollback."""
 
 import json
+import os
+import re
 import runpy
 import socket
 import sqlite3
@@ -15,20 +17,26 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PREVIOUS = "c08ad80526e32f92828020a09259707c345f8db954375acae8456cb02a95d54a"
 CURRENT = ROOT / "bin/alertforge"
 restore = runpy.run_path(str(ROOT / "scripts/restore-test.py"))
 run = restore["run"]
 
 
-def build_previous(root):
-    archive = root / "previous.tar"
-    run("git", "archive", "-o", archive, PREVIOUS, "backend", cwd=ROOT)
-    run("tar", "-xf", archive, cwd=root)
-    binary = root / "previous"
-    subprocess.run(["go", "build", "-buildvcs=false", "-o", binary, "./cmd/alertforge"],
-                   cwd=root / "backend", check=True, timeout=300)
-    return binary
+def compare_schema(clean, live, mode, pg):
+    def sqlite(directory):
+        with closing(sqlite3.connect((directory / "state.db").as_uri() + "?mode=ro", uri=True)) as db:
+            return [(name, re.sub(r"\s+", "", sql)) for name, sql in db.execute(
+                "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")]
+
+    def postgres(directory):
+        ddl = run(*pg, "pg_dump", "--schema-only", "--no-owner", "--no-acl", directory.name,
+                  stdout=subprocess.PIPE, text=True).stdout
+        return [line for line in ddl.splitlines() if not line.startswith(("\\restrict ", "\\unrestrict "))]
+
+    if mode != "postgres" and sqlite(clean) != sqlite(live):
+        raise RuntimeError("SQLite schemas differ")
+    if mode != "sqlite" and postgres(clean) != postgres(live):
+        raise RuntimeError("PostgreSQL schemas differ")
 
 
 @contextmanager
@@ -113,7 +121,7 @@ def seed(request):
     return restore["snapshot"](request), sid
 
 
-def verify(directory, mode, pg, version, sid, extra=None):
+def verify(directory, mode, pg, sid, extra=None, version=1):
     def query(sql):
         if mode == "postgres":
             result = run(*pg, "psql", "-XAt", "-F", "\t", "-d", directory.name, "-c", sql,
@@ -136,12 +144,11 @@ def verify(directory, mode, pg, version, sid, extra=None):
         expected.append((extra, "1"))
     if [row[:2] for row in rows] != sorted(expected):
         raise RuntimeError("Unexpected silence revisions")
-    if version == 8:
-        audit = query("SELECT resource, revision, action, actor FROM admin_audit ORDER BY seq")
-        actors = {(key, rev): json.loads(data)["actor"] for key, rev, data in rows}
-        if audit != [(key, rev, "silence.create" if rev == "1" else "silence.expire", actors[key, rev])
-                     for key, rev in expected]:
-            raise RuntimeError("Audit differs from silence history")
+    audit = query("SELECT resource, revision, action, actor FROM admin_audit ORDER BY seq")
+    actors = {(key, rev): json.loads(data)["actor"] for key, rev, data in rows}
+    if audit != [(key, rev, "silence.create" if rev == "1" else "silence.expire", actors[key, rev])
+                 for key, rev in expected]:
+        raise RuntimeError("Audit differs from silence history")
     return [row for row in rows if row[0] == sid]
 
 
@@ -153,22 +160,31 @@ def exercise(root, previous, mode, pg, address):
             run(*pg, "createdb", directory.name)
     with serve(CURRENT, clean, mode, address) as request:
         _, clean_id = seed(request)
-    verify(clean, mode, pg, 8, clean_id)
+    verify(clean, mode, pg, clean_id)
 
     with serve(previous, live, mode, address) as request:
         expected, sid = seed(request)
-    revisions = verify(live, mode, pg, 7, sid)
+    compare_schema(clean, live, mode, pg)
+    version = 8 if previous != CURRENT else 1
+    revisions = verify(live, mode, pg, sid, version=version)
     if mode != "postgres":
         restore["sqlite_copy"](live / "state.db", root / "backup.db")
     if mode != "sqlite":
         with (root / "backup.dump").open("wb") as archive:
             run(*pg, "pg_dump", "-Fc", live.name, stdout=archive)
 
+    if version == 8:
+        sql = (ROOT / "scripts/preview-v8.sql").read_text()
+        if mode != "postgres":
+            with closing(sqlite3.connect(live / "state.db")) as db:
+                db.executescript(sql)
+        if mode != "sqlite":
+            run(*pg, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", live.name, input=sql, text=True)
     with serve(CURRENT, live, mode, address) as request:
         if restore["snapshot"](request) != expected:
             raise RuntimeError("Upgrade changed occurrence, timeline or source")
         extra = silence(request)
-    if verify(live, mode, pg, 8, sid, extra) != revisions:
+    if verify(live, mode, pg, sid, extra) != revisions:
         raise RuntimeError("Upgrade changed silence snapshots")
 
     if mode != "postgres":
@@ -180,15 +196,16 @@ def exercise(root, previous, mode, pg, address):
     with serve(previous, rollback, mode, address) as request:
         if restore["snapshot"](request) != expected:
             raise RuntimeError("Rollback changed occurrence, timeline or source")
-    if verify(rollback, mode, pg, 7, sid) != revisions:
+    if verify(rollback, mode, pg, sid, version=version) != revisions:
         raise RuntimeError("Rollback changed silence snapshots")
-    print(f"{mode}: clean v8, upgrade v7 -> v8, backup rollback v7 OK", flush=True)
+    trial = "preview upgrade" if previous != CURRENT else "idempotent migration"
+    print(f"{mode}: clean v1, {trial}, backup rollback OK", flush=True)
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
-        previous = build_previous(root)
+        previous = Path(os.environ.get("ALERTFORGE_PREVIOUS_BIN", CURRENT)).resolve()
         with restore["postgres"]() as (pg, address):
             for mode in ("sqlite", "postgres", "hybrid"):
                 exercise(root, previous, mode, pg, address)

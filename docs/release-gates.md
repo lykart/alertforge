@@ -34,7 +34,7 @@ the build for publication. The [roadmap](roadmap.md#release-gates) and
 ## Reproduce from a full checkout
 
 Use Go, Go Task, Node.js, Python 3.12+, Docker Compose, Helm and GoReleaser
-v2. Preserve Git history for the previous configuration and database fixtures.
+v2. Preserve Git history for the preview binary and historical benchmarks.
 Set `AM_BIN` to the verified directory with both v0.35.1 binaries.
 
 ```sh
@@ -55,6 +55,8 @@ task test:companion
 task test:gateway
 task test:telegram
 task test:ui
+task test:web
+task test:grafana-am
 task test:oidc
 task e2e
 task restore-test
@@ -73,11 +75,17 @@ lifecycle. `test:oidc` requires OpenSSL 3+ and runs an isolated
 [Keycloak browser test](guides/access.md#local-keycloak-test).
 
 `test:contracts` regenerates types in a temporary directory, checks
-request and response assignability against `f9fe5ad` and validates its six
+request and response assignability against the frozen Stage 19 client and validates its six
 configuration examples. Structural types do not prove semantic compatibility.
-`test:upgrade` starts the schema 7 binary from `c08ad80`, backs up seeded
-data, migrates to schema 8 and runs the previous binary on a fresh restore.
-It also tests empty installs on SQLite, PostgreSQL and hybrid storage.
+`test:upgrade` checks clean schema 1 installs, repeated migration, backups
+and restores on SQLite, PostgreSQL and hybrid storage. Set
+`ALERTFORGE_PREVIOUS_BIN` to an absolute path to the schema 8 preview binary
+to also compare table definitions, rehearse the offline metadata conversion
+and test the previous binary against the restored backup.
+For preview schema 8 only, use `scripts/preview-v8.sql` from the source
+checkout after stopping writers, verifying an empty export queue and backing
+up both stores. Apply with stop-on-error separately to each database.
+If either conversion fails, restore both backups before restarting the preview.
 Use [the recovery procedure](guides/install.md) for an actual upgrade.
 
 `test:package` checks **committed HEAD** in a disposable clone. It validates
@@ -91,3 +99,6 @@ for every candidate. Separately test Helm installation and upgrade on an
 isolated cluster and record actual OCI digests before public distribution.
 Missing evidence for the stable HTTP contract or required deployment
 paths blocks release. Optional upstream features are tracked separately.
+
+See the [manual publication procedure](guides/release.md) for registry
+checks, digest recording and release assets.

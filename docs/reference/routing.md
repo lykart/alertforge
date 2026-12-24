@@ -131,6 +131,9 @@ Any evaluated predicate error invalidates the run.
   is the common member source or an empty string for mixed sources.
   Active and recovering incidents are eligible. Pending and resolved
   incidents do not select routes.
+  Moving between active and recovering alone does not trigger a group
+  update. Routes still evaluate the current status. Changes to membership,
+  labels or severity can trigger updates, and repeat timers still apply.
 - An incident that selects a route covers its member occurrences immediately.
   Normal alert routes are suppressed while any routed incident covers them.
   Set `bypass: true` on an alert route to ignore coverage. Put a critical

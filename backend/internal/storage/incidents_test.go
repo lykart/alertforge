@@ -2,17 +2,14 @@ package storage
 
 import (
 	"errors"
-	"io/fs"
 	"reflect"
 	"testing"
 	"time"
 
-	"github.com/pressly/goose/v3"
-
 	"github.com/lykart/alertforge/internal/incident"
 )
 
-func TestIncidentUpgrade(t *testing.T) {
+func TestPreviewBaseline(t *testing.T) {
 	testStorageBackends(t, func(t *testing.T, cfg Config) {
 		ctx := t.Context()
 		s, err := openStorage(cfg, false)
@@ -20,29 +17,29 @@ func TestIncidentUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = s.Close() }()
-		files, err := fs.Sub(storageMigrations, "migrations")
-		if err != nil {
+		if err := Migrate(ctx, cfg); err != nil {
 			t.Fatal(err)
 		}
-		dialect := goose.DialectSQLite3
-		if cfg.PostgresDSN != "" {
-			dialect = goose.DialectPostgres
-		}
-		provider, err := goose.NewProvider(dialect, s.state, files, goose.WithDisableGlobalRegistry(true))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := provider.UpTo(ctx, 2); err != nil {
-			t.Fatal(err)
+		var applied int
+		if err := s.state.QueryRowContext(ctx, `SELECT COUNT(*) FROM goose_db_version WHERE version_id > 0`).Scan(&applied); err != nil || applied != 1 {
+			t.Fatalf("initial migration count: %d, %v", applied, err)
 		}
 		if err := s.Apply(ctx, []Input{splitInput()}); err != nil {
 			t.Fatal(err)
 		}
-		if s.Ready(ctx) == nil {
-			t.Fatal("accepted old schema")
-		}
-		if err := Migrate(ctx, cfg); err != nil {
+		if _, err := s.state.ExecContext(ctx, `UPDATE storage_meta SET schema_version = 8`); err != nil {
 			t.Fatal(err)
+		}
+		for v := 2; v <= 8; v++ {
+			if _, err := s.state.ExecContext(ctx, `INSERT INTO goose_db_version (version_id, is_applied) VALUES ($1, TRUE)`, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := Migrate(ctx, cfg); err == nil {
+			t.Fatal("accepted unconverted preview database")
+		}
+		if err := s.state.QueryRowContext(ctx, `SELECT COUNT(*) FROM goose_db_version WHERE version_id > 0`).Scan(&applied); err != nil || applied != 8 {
+			t.Fatalf("preview ledger changed: %d, %v", applied, err)
 		}
 		var journal, decisions int64
 		if err := s.state.QueryRowContext(ctx, `SELECT last_sequence, last_decision FROM storage_meta`).Scan(&journal, &decisions); err != nil {

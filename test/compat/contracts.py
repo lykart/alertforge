@@ -6,14 +6,14 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = "f9fe5ad230cf15384a4514b941fd623b77c1f8f7c6d67422a2712eaebd15be35"
+BASE = Path(__file__).resolve().parent / "stage19"
 CLIENT = "frontend/src/generated/schema.ts"
 
 
 with tempfile.TemporaryDirectory() as work:
     directory = Path(work)
     old = directory / "previous.ts"
-    old.write_bytes(subprocess.check_output(["git", "show", f"{BASE}:{CLIENT}"], cwd=ROOT))
+    old.write_bytes((BASE / "schema.ts").read_bytes())
     current = directory / "current.ts"
     subprocess.run([ROOT / "frontend/node_modules/.bin/openapi-typescript",
                     ROOT / "docs/openapi.yaml", "-o", current], check=True)
@@ -44,10 +44,8 @@ const errors: Record<Failures, never> = {}
 """)
     subprocess.run([ROOT / "frontend/node_modules/.bin/tsc", "--strict", "--noEmit",
                     "--skipLibCheck", "--target", "es2022", check], cwd=directory, check=True)
-    for config in ("alertforge.yaml", "configs/container.yaml", "configs/postgres.yaml",
-                   "configs/hybrid.yaml", "configs/monitoring.yaml", "configs/dev.yaml"):
-        previous = directory / Path(config).name
-        previous.write_bytes(subprocess.check_output(["git", "show", f"{BASE}:{config}"], cwd=ROOT))
-        subprocess.run([ROOT / "bin/alertforge", "validate", "--config", previous],
+    for config in ("alertforge.yaml", "container.yaml", "postgres.yaml",
+                   "hybrid.yaml", "monitoring.yaml", "dev.yaml"):
+        subprocess.run([ROOT / "bin/alertforge", "validate", "--config", BASE / config],
                        cwd=ROOT, check=True)
     print("Stage 19 client types and configuration fixtures accepted")

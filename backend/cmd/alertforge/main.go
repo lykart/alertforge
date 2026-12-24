@@ -350,7 +350,7 @@ func runCLI(args []string, out io.Writer) error {
 	live := runtime.current.sender != nil
 	runtime.store = store
 	adapters.Current = runtime.projection
-	adapters.Reload = func(ctx context.Context) error { return runtime.reload(ctx, *path, cfg) }
+	adapters.Reload = func(ctx context.Context, actor string) error { return runtime.reload(ctx, *path, cfg, actor) }
 	var supervisor sync.WaitGroup
 	stopReload := watchReload(background, adapters.Reload, &supervisor)
 	defer stopReload()
