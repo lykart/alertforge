@@ -28,6 +28,7 @@ notifications:
   policy_file: ${JSON.stringify(resolve("frontend/src/routing-example.yaml"))}
 auth:
   silences: {type: none}
+  audit: {type: none}
   ui: {type: none}
   api: {type: none}
   ingest: {type: none, source_id: synthetic-source}
@@ -55,7 +56,7 @@ auth:
   });
   assert.deepEqual(await receipt.json(), {accepted: 1, duplicates: 1});
   browser = await chromium.launch();
-  const page = await browser.newPage();
+  const page = await browser.newPage({locale: "en-US", timezoneId: "America/New_York"});
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -86,7 +87,25 @@ auth:
   await page.reload();
   await page.getByText(/opened/i).first().waitFor();
   await page.goto(`${base}/ui/replay`);
-  await page.locator('[name="to"]').fill(new Date(Date.now() + 60000).toISOString().slice(0, 19));
+  await page.getByLabel("From (America/New_York)").fill("2026-03-08T02:30");
+  await page.getByRole("alert").filter({hasText: "ambiguous"}).waitFor();
+  await page.getByLabel("From (America/New_York)").fill("2026-11-01T01:30");
+  assert.equal(await page.locator('[name="from"]').inputValue(), "");
+  const from = new Date(Date.now() - 3600000);
+  const localFrom = await page.evaluate(iso => {
+    const date = new Date(iso);
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+  }, from.toISOString());
+  await page.getByLabel("From (America/New_York)").fill(localFrom);
+  const originalFrom = await page.locator('[name="from"]').inputValue();
+  assert.equal(originalFrom.slice(0, 19), from.toISOString().slice(0, 19));
+  const zonePicker = page.getByRole("combobox", {name: "Time zone", exact: true});
+  const zoneBox = await zonePicker.boundingBox();
+  await choose("Time zone", "UTC");
+  assert.deepEqual(await zonePicker.boundingBox(), zoneBox);
+  assert.equal(await zonePicker.evaluate(el => el.matches(':focus-visible')), false);
+  assert.equal(await page.locator('[name="from"]').inputValue(), originalFrom);
+  await page.getByLabel("To (UTC)").fill(new Date(Date.now() + 60000).toISOString().slice(0, 19));
   await page.getByLabel(/Exact labels/).fill("alertname=SyntheticBurst\nseverity=critical");
   await page.getByRole("button", { name: "Run simulation" }).click();
   await page.getByText("Step 0 of 1").waitFor();
@@ -94,6 +113,30 @@ auth:
   await page.getByText("Step 1 of 1").waitFor();
   await page.getByRole("link", { name: "Compare rules on this window" }).click();
   await page.getByRole("heading", { name: "Rules" }).waitFor();
+  const editor = page.getByLabel("Candidate YAML", {exact: true});
+  await editor.focus();
+  await page.keyboard.insertText("# local draft\n");
+  async function choose(label, option) {
+    await page.getByRole("combobox", {name: label, exact: true}).click();
+    await page.getByRole("option", {name: option, exact: true}).click();
+  }
+  const language = page.getByRole("combobox", {name: "Language", exact: true});
+  const trigger = await language.boundingBox();
+  await language.click();
+  const menu = await page.getByRole("listbox", {name: "Language"}).boundingBox();
+  assert.ok(menu.y >= trigger.y + trigger.height);
+  await page.getByRole("option", {name: "Русский"}).click();
+  await page.getByRole("heading", {name: "Правила", exact: true}).waitFor();
+  assert.ok((await page.getByLabel("YAML нового набора", {exact: true}).textContent()).includes("# local draft"));
+  await page.getByRole("combobox", {name: "Язык", exact: true}).click();
+  await page.getByRole("option", {name: "Русский"}).waitFor();
+  await page.keyboard.press("Home");
+  await page.locator('[role="option"]:focus').filter({hasText: "English"}).waitFor();
+  await page.keyboard.press("Enter");
+  await page.locator('[role="combobox"][aria-label="Language"]:focus-visible').waitFor();
+  await editor.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.ok(!(await editor.textContent()).includes("# local draft"));
   assert.equal(await page.getByLabel(/Exact labels/).inputValue(), "alertname=SyntheticBurst\nseverity=critical");
   await page.getByRole("button", { name: "Validate Candidate" }).click();
   await page.getByText("Valid", { exact: true }).waitFor();
@@ -125,23 +168,23 @@ auth:
   assert.deepEqual(await (await frozenResponse).json(), live);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "correlation");
   await page.getByRole("link", { name: "Incidents", exact: true }).click();
-  await page.getByLabel("Auto-refresh", {exact:true}).selectOption("15");
+  await choose("Auto-refresh", "15s");
   await page.getByRole("button", { name: /by-alert/ }).first().click({timeout: 20000});
-  await page.getByLabel("Auto-refresh", {exact:true}).selectOption("0");
+  await choose("Auto-refresh", "Off");
   await page.getByText(/Evidence \(1\)/).first().waitFor();
   await page.getByRole("link", {name: /timeline/}).first().waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "incidents");
   await page.getByRole("link", { name: "Routing", exact: true }).click();
   await page.getByLabel("To (UTC)").fill(new Date(Date.now() + 60000).toISOString().slice(0, 19));
   await page.getByRole("button", { name: "Trace routes" }).click();
-  await page.getByRole("combobox", { name: "Route", exact: true }).selectOption("critical");
+  await choose("Route", "critical");
   await page.getByRole("button", { name: /Planned notifications \(1\)/ }).click();
   await page.getByRole("button", { name: /open critical/ }).click();
   await page.getByRole("link", { name: /SyntheticBurst/ }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "routing");
   await page.getByRole("link", { name: "Notifications", exact: true }).click();
   const delivered = page.waitForResponse(r => r.url().includes("/api/v1/notifications?") && r.url().includes("status=delivered"));
-  await page.getByRole("combobox", { name: "Status" }).selectOption("delivered");
+  await choose("Status", "Delivered");
   const jobs = await (await delivered).json();
   if (jobs.next && !jobs.data.some(job => job.receiver === "oncall")) {
     await page.getByRole("button", { name: "Load more notifications" }).click();
@@ -154,16 +197,18 @@ auth:
   await page.getByText("critical-over-warning").waitFor();
   const click = name => page.getByRole("button", { name, exact: true }).click();
   await click("New silence");
+  await choose("Operator 1", "=~");
+  await choose("Operator 1", "=");
   await page.getByLabel("Value 1").fill("SyntheticBurst");
   await page.getByLabel("Comment", {exact: true}).fill("Synthetic maintenance");
   await click("Create silence");
   await page.getByText(/1 muted/).waitFor();
   await page.getByRole("link", { name: "Alerts", exact: true }).click();
-  await page.getByLabel("Suppression", {exact: true}).selectOption("true");
+  await choose("Suppression", "Muted");
   await page.locator("tbody tr").filter({hasText: "SyntheticBurst"}).waitFor();
   assert.equal(await page.locator("tbody tr").count(), 1);
-  await page.getByLabel("Status", {exact: true}).selectOption("firing");
-  await page.getByLabel("Suppression", {exact: true}).selectOption("false");
+  await choose("Status", "Firing");
+  await choose("Suppression", "Not muted");
   await page.locator("tbody tr").filter({hasText: "Test"}).first().waitFor();
   assert.equal(await page.locator("tbody tr").filter({hasText: "SyntheticBurst"}).count(), 0);
   await page.getByRole("link", { name: "Silences", exact: true }).click();
@@ -176,6 +221,9 @@ auth:
   await page.getByText(/Revision 3 by/).waitFor();
   await click("History");
   await page.getByText(/Revision 1 by/).waitFor();
+  await page.goto(`${base}/ui/system`);
+  await page.getByText("Silence created", {exact: true}).waitFor();
+  await page.getByText("Silence expired", {exact: true}).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "silences");
   for (const [route, text] of [["overview", /21 in 24h/], ["sources", /synthetic-source/], ["system", /sqlite/i], ["alerts", /Test\d+/]]) {
     await page.goto(`${base}/ui/${route}`);
@@ -187,7 +235,25 @@ auth:
   await page.route("**/api/v1/alerts?*", route => route.fulfill({ status: 503, body: "Read unavailable" }));
   await page.reload();
   await page.getByText(/Service unavailable \(503\)/).waitFor();
-  console.log("Embedded UI: overview, search, alerts, deep link, timeline, replay, rules, import, diff, correlation, incidents, routing, sources and system OK");
+  await language.click();
+  await page.getByRole("option", {name: "Русский"}).click();
+  await page.getByText(/Сервис недоступен \(503\)/).waitFor();
+  await page.goto(`${base}/ui/events`);
+  await page.getByRole("heading", {name: "События", exact: true}).waitFor();
+  assert.equal(await page.locator("html").getAttribute("lang"), "ru");
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox", {name: "Поиск по разделам и алертам"}).fill("Правила");
+  await page.getByRole("option", {name: "Правила", exact: true}).waitFor();
+  await page.keyboard.press("Escape");
+  const russian = await browser.newPage({locale: "ru-RU"});
+  await russian.goto(`${base}/ui/overview`);
+  await russian.getByRole("link", {name: "Обзор", exact: true}).waitFor();
+  await russian.getByRole("combobox", {name: "Язык", exact: true}).click();
+  await russian.getByRole("option", {name: "English", exact: true}).click();
+  await russian.reload();
+  await russian.getByRole("heading", {name: "Overview", exact: true}).waitFor();
+  await russian.close();
+  console.log("Embedded UI: EN/RU, overview, search, alerts, deep link, timeline, replay, rules, import, diff, correlation, incidents, routing, events, sources and system OK");
 } finally {
   if (server?.exitCode === null && server.kill()) await once(server, "exit");
   await browser?.close();

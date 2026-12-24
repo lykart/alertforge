@@ -62,6 +62,7 @@ func runBatches(ctx context.Context, name string, work func(context.Context, int
 
 func (s *Store) Collector() prometheus.Collector {
 	return &storageMetrics{
+		leader:   prometheus.NewDesc("alertforge_worker_leader", "Whether this instance runs background workers.", nil, nil),
 		store:    s,
 		jobs:     prometheus.NewDesc("alertforge_notification_outbox_jobs", "Active notification jobs in State.", nil, nil),
 		reserved: prometheus.NewDesc("alertforge_notification_outbox_bytes", "Reserved bytes for active notification jobs.", nil, nil),
@@ -74,12 +75,14 @@ func (s *Store) Collector() prometheus.Collector {
 }
 
 type storageMetrics struct {
+	leader                          *prometheus.Desc
 	jobs, reserved                  *prometheus.Desc
 	store                           *Store
 	up, pending, dropped, size, lag *prometheus.Desc
 }
 
 func (m *storageMetrics) Describe(ch chan<- *prometheus.Desc) {
+	ch <- m.leader
 	ch <- m.jobs
 	ch <- m.reserved
 	ch <- m.up
@@ -90,6 +93,11 @@ func (m *storageMetrics) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (m *storageMetrics) Collect(ch chan<- prometheus.Metric) {
+	var leader float64
+	if m.store.leading.Load() {
+		leader = 1
+	}
+	ch <- prometheus.MustNewConstMetric(m.leader, prometheus.GaugeValue, leader)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if usage, err := db.New(m.store.state).NotificationUsage(ctx); err == nil {

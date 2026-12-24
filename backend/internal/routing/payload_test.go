@@ -7,8 +7,29 @@ import (
 
 	"github.com/lykart/alertforge/internal/alert"
 	"github.com/lykart/alertforge/internal/incident"
+	"github.com/lykart/alertforge/internal/prometheusapi"
 	"github.com/lykart/alertforge/internal/storage"
 )
+
+func TestDeliveryGeneratorURL(t *testing.T) {
+	batch, err := prometheusapi.Decode([]byte(`[
+		{"labels":{"job":"api"},"generatorURL":"https://metrics.example.org/graph?g0.expr=up"},
+		{"labels":{"job":"worker"},"generatorURL":"https://metrics.example.org/graph?access_%74oken=placeholder"}
+	]`), "demo", instant(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []storage.Entry
+	for _, input := range batch {
+		entries = append(entries, storage.Entry{Record: storage.Record{
+			ID: input.Labels["job"], Occurrence: alert.Occurrence{GeneratorURL: input.Observation.GeneratorURL},
+		}})
+	}
+	inputs := deliveryInputs(entries, nil)
+	if len(inputs) != 2 || inputs["api"].GeneratorURL != "https://metrics.example.org/graph?g0.expr=up" || inputs["worker"].GeneratorURL != "" {
+		t.Fatal("delivery must preserve only accepted generator links")
+	}
+}
 
 func TestDeliveryInputs(t *testing.T) {
 	a := storage.Record{

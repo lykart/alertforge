@@ -13,15 +13,16 @@ const (
 
 // Occurrence is a snapshot of one source period. Treat its annotations as immutable.
 type Occurrence struct {
-	Fingerprint Fingerprint
-	StartsAt    time.Time
-	FirstSeenAt time.Time
-	LastSeenAt  time.Time
-	ValidUntil  time.Time
-	EndsAt      time.Time
-	Status      Status
-	Annotations map[string]string
-	Revision    uint64
+	Fingerprint  Fingerprint
+	StartsAt     time.Time
+	FirstSeenAt  time.Time
+	LastSeenAt   time.Time
+	ValidUntil   time.Time
+	EndsAt       time.Time
+	Status       Status
+	Annotations  map[string]string
+	GeneratorURL string `json:",omitempty"`
+	Revision     uint64
 }
 
 type Change string

@@ -9,6 +9,36 @@ import (
 	"github.com/lykart/alertforge/internal/config"
 )
 
+func TestScopedPermissions(t *testing.T) {
+	users := writeToken(t, "operator: "+testBasicHash(t, "sample-password")+"\nreader: "+testBasicHash(t, "sample-password")+"\n")
+	scoped := func(role string) *config.Policy {
+		return &config.Policy{Type: "basic", UsersFile: users, Roles: []string{role}}
+	}
+	cfg := config.Config{Roles: []config.Role{
+		{Name: "read", Subjects: []string{"basic:reader", "basic:operator"}},
+		{Name: "admin", Subjects: []string{"basic:operator"}},
+		{Name: "send", Subjects: []string{"bearer:reader"}},
+	}, Auth: config.Auth{API: scoped("read"), Ingest: scoped("send"), Audit: scoped("admin"), Silences: scoped("admin")}}
+	p, err := LoadPolicies(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		user   string
+		policy *Policy
+		want   int
+	}{
+		{"reader", p.API, 0}, {"reader", p.Audit, http.StatusForbidden}, {"operator", p.Audit, 0},
+		{"reader", p.Silences, http.StatusForbidden}, {"operator", p.Silences, 0}, {"reader", p.Ingest, http.StatusForbidden},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.SetBasicAuth(tc.user, "sample-password")
+		if _, status := tc.policy.Authorize(r); status != tc.want {
+			t.Fatalf("%s: got %d want %d", tc.user, status, tc.want)
+		}
+	}
+}
+
 func TestLoadPoliciesIndependentBearer(t *testing.T) {
 	policies, err := LoadPolicies(config.Config{Auth: config.Auth{
 		API: &config.Policy{Type: "bearer", Sources: []config.Source{

@@ -179,10 +179,14 @@ INSERT INTO notification_checkpoint (singleton, snapshot, next_ns, suppression_n
 ON CONFLICT (singleton) DO UPDATE SET snapshot = excluded.snapshot, next_ns = excluded.next_ns, suppression_ns = excluded.suppression_ns;
 
 -- name: RoutingAlerts :many
-SELECT snapshot FROM alert_state WHERE deadline_ns > $1 AND deadline_ns < 9223372036854775807 ORDER BY fingerprint LIMIT 10001;
+SELECT deadline_ns, fingerprint, snapshot FROM alert_state
+WHERE deadline_ns IS NOT NULL AND deadline_ns < 9223372036854775807
+AND (deadline_ns, fingerprint) > (CAST(sqlc.arg(after_ns) AS BIGINT), COALESCE(CAST(sqlc.arg(after_key) AS TEXT), ''))
+ORDER BY deadline_ns, fingerprint LIMIT sqlc.arg(page_size);
 
 -- name: RoutingIncidents :many
-SELECT seq, snapshot FROM incident_decisions WHERE is_latest AND state <> 'resolved' ORDER BY seq LIMIT 10001;
+SELECT seq, snapshot FROM incident_decisions WHERE is_latest AND state <> 'resolved' AND seq > $1
+ORDER BY seq LIMIT $2;
 
 -- name: ResetNotifications :exec
 UPDATE notifications SET status = 'obsolete', updated_ns = $1
@@ -191,6 +195,9 @@ WHERE status IN ('pending', 'retry', 'sending');
 -- name: InvalidateNotifications :exec
 UPDATE notifications SET status = 'obsolete', updated_ns = $1
 WHERE group_id = $2 AND status IN ('pending', 'retry', 'sending');
+
+-- name: ActiveGroupNotifications :many
+SELECT snapshot FROM notifications WHERE group_id = $1 AND status IN ('pending', 'retry', 'sending');
 
 -- name: NextNotification :one
 UPDATE storage_meta SET last_notification = last_notification + 1 WHERE singleton = 1 RETURNING last_notification;
@@ -202,10 +209,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING;
 -- name: NotificationUsage :one
 SELECT COUNT(*) AS jobs, CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS bytes
 FROM notifications WHERE status IN ('pending', 'retry', 'sending');
-
--- name: DueNotification :one
-SELECT * FROM notifications WHERE due_ns <= $1 AND status IN ('pending', 'retry', 'sending')
-ORDER BY due_ns, seq LIMIT 1;
 
 -- name: SendingNotification :one
 SELECT * FROM notifications WHERE id = $1 AND status = 'sending' AND attempts = $2;
@@ -249,3 +252,10 @@ UPDATE silence_revisions SET is_latest = FALSE WHERE id = $1 AND revision = $2 A
 -- name: InsertSilence :exec
 INSERT INTO silence_revisions (id, revision, expired, end_ns, snapshot)
 VALUES ($1, $2, $3, $4, $5);
+
+-- name: InsertAdminAudit :exec
+INSERT INTO admin_audit (seq, at_ns, actor, action, resource, revision)
+VALUES ($1, $2, $3, $4, $5, $6);
+
+-- name: ListAdminAudit :many
+SELECT * FROM admin_audit WHERE seq <= $1 ORDER BY seq DESC LIMIT $2;

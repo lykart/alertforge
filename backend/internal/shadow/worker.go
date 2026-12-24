@@ -18,6 +18,7 @@ import (
 )
 
 type Store interface {
+	GossipIncidentsEnabled() bool
 	Window(context.Context, time.Time, time.Time) ([]storage.Entry, error)
 	HistoryStatus(context.Context) (storage.HistoryStatus, error)
 	FiringIDs(context.Context, time.Time) (map[string]bool, error)
@@ -36,6 +37,8 @@ func New(p *correlation.Policy, settings incident.Settings, minimum int) *Worker
 	version := sha256.Sum256(fmt.Appendf(nil, "v1:%s:%d:%d:%d:%d:%d", p.Version, minimum, settings.Wait, settings.StableFor, settings.FlapWindow, settings.FlapTransitions))
 	return &Worker{p, settings, minimum, fmt.Sprintf("%x", version)}
 }
+
+func (w *Worker) Version() string { return w.version }
 
 func (w *Worker) Run(ctx context.Context, s Store) {
 	var failed bool
@@ -89,7 +92,7 @@ func (w *Worker) Tick(ctx context.Context, s Store, now time.Time) error {
 	if err != nil {
 		return errors.New("evaluate correlation policy")
 	}
-	groups := w.groups(result, rows, open, firing)
+	groups := w.groups(result, rows, open, firing, s.GossipIncidentsEnabled())
 	var batch []storage.Decision
 	advance := func(prev *incident.Incident, g *incident.Group) {
 		count := 0
@@ -132,7 +135,7 @@ func (w *Worker) Tick(ctx context.Context, s Store, now time.Time) error {
 	return nil
 }
 
-func (w *Worker) groups(result correlation.Result, rows []storage.Entry, open []incident.Incident, firing map[string]bool) map[string]*incident.Group {
+func (w *Worker) groups(result correlation.Result, rows []storage.Entry, open []incident.Incident, firing map[string]bool, replicated bool) map[string]*incident.Group {
 	latest := make(map[string]storage.Entry, len(rows))
 	for _, row := range rows {
 		latest[row.Record.ID] = row
@@ -146,6 +149,9 @@ func (w *Worker) groups(result correlation.Result, rows []storage.Entry, open []
 				continue
 			}
 			assigned[m.OccurrenceID] = true
+			if replicated {
+				m.Sequence = 0
+			}
 			severity := strings.ToLower(latest[m.OccurrenceID].Record.Labels["severity"])
 			switch severity {
 			case "info", "warning", "critical":
@@ -168,11 +174,30 @@ func (w *Worker) groups(result correlation.Result, rows []storage.Entry, open []
 			g = &copyGroup
 			groups[prev.GroupID] = g
 		}
+		var current map[string]*incident.Member
+		if replicated {
+			current = make(map[string]*incident.Member, len(g.Members))
+			for n, m := range g.Members {
+				current[m.OccurrenceID] = &g.Members[n]
+			}
+			// Journal positions are local; observation times can also differ.
+			for _, m := range prev.Members {
+				if cur := current[m.OccurrenceID]; cur != nil && m.ObservedAt.After(cur.ObservedAt) {
+					cur.ObservedAt = m.ObservedAt
+				}
+			}
+		}
 		for _, m := range prev.Members {
 			if !firing[m.OccurrenceID] || w.policy.Overlap == "first" && assigned[m.OccurrenceID] {
 				continue
 			}
-			if last, ok := latest[m.OccurrenceID]; ok && last.Sequence != m.Sequence {
+			last, ok := latest[m.OccurrenceID]
+			if replicated {
+				if current[m.OccurrenceID] != nil || ok && last.ObservedAt.After(m.ObservedAt) {
+					continue
+				}
+				m.Sequence = 0
+			} else if ok && last.Sequence != m.Sequence {
 				continue
 			}
 			if m.ObservedAt.Before(result.AsOf.Add(-w.window(prev.Rule))) {

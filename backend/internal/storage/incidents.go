@@ -21,6 +21,8 @@ const maxDecisionBytes = 32 << 20
 
 var ErrDecisionLimit = errors.New("incident decisions exceed size limit")
 
+func (s *Store) GossipIncidentsEnabled() bool { return s.gossipIncidents }
+
 func (s *Store) SaveDecisions(ctx context.Context, changes []Decision) error {
 	if len(changes) == 0 {
 		return nil
@@ -29,44 +31,66 @@ func (s *Store) SaveDecisions(ctx context.Context, changes []Decision) error {
 		var at time.Time
 		for _, change := range changes {
 			i := change.Incident
-			if i.UpdatedAt.After(at) {
-				at = i.UpdatedAt
-			}
 			if i.ID == "" || i.State == "" || i.UpdatedAt.IsZero() || !validTime(i.UpdatedAt) {
 				return errors.New("invalid incident ID, state or update time")
 			}
-			data, err := json.Marshal(i)
-			if err != nil {
+			if s.gossipIncidents {
+				changed, err := reconcileIncident(ctx, q, i, change.Reason, true)
+				if err != nil {
+					return err
+				}
+				if !changed {
+					continue
+				}
+			} else if err := appendDecision(ctx, q, i, change.Reason); err != nil {
 				return err
 			}
-			size := len(data) + len(change.Reason)
-			if size > maxDecisionBytes {
-				return ErrDecisionLimit
-			}
-			seq, err := q.NextDecision(ctx)
-			if err != nil {
-				return err
-			}
-			if err := q.SupersedeDecision(ctx, i.ID); err != nil {
-				return err
-			}
-			if err := q.AppendDecision(ctx, db.AppendDecisionParams{
-				Seq: seq, IncidentID: i.ID, State: i.State, UpdatedNs: i.UpdatedAt.UnixNano(),
-				Reason: change.Reason, Snapshot: string(data), SizeBytes: int64(size),
-			}); err != nil {
-				return err
+			if i.UpdatedAt.After(at) {
+				at = i.UpdatedAt
 			}
 		}
-		// Never commit a projection the worker cannot reload after restart.
-		size, err := q.OpenIncidentBytes(ctx)
-		if err != nil {
+		if at.IsZero() {
+			return nil
+		}
+		if err := checkIncidentBytes(ctx, q); err != nil {
 			return err
-		}
-		if size > maxDecisionBytes {
-			return ErrDecisionLimit
 		}
 		return s.planNotifications(ctx, q, at, true)
 	})
+}
+
+func appendDecision(ctx context.Context, q *db.Queries, i incident.Incident, reason string) error {
+	data, err := json.Marshal(i)
+	if err != nil {
+		return err
+	}
+	size := len(data) + len(reason)
+	if size > maxDecisionBytes {
+		return ErrDecisionLimit
+	}
+	seq, err := q.NextDecision(ctx)
+	if err != nil {
+		return err
+	}
+	if err := q.SupersedeDecision(ctx, i.ID); err != nil {
+		return err
+	}
+	return q.AppendDecision(ctx, db.AppendDecisionParams{
+		Seq: seq, IncidentID: i.ID, State: i.State, UpdatedNs: i.UpdatedAt.UnixNano(),
+		Reason: reason, Snapshot: string(data), SizeBytes: int64(size),
+	})
+}
+
+// Never commit a projection the worker cannot reload after restart.
+func checkIncidentBytes(ctx context.Context, q *db.Queries) error {
+	size, err := q.OpenIncidentBytes(ctx)
+	if err != nil {
+		return err
+	}
+	if size > maxDecisionBytes {
+		return ErrDecisionLimit
+	}
+	return nil
 }
 
 const decisionSelect = `SELECT seq, reason, snapshot FROM incident_decisions WHERE `

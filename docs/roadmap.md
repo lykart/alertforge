@@ -241,8 +241,8 @@ silence during an outage cannot be mistaken for recovery.
 
 ### Stage 19 — Access and portability
 
-Add optional OIDC, scoped permissions, administrative audit records and
-offline SQLite/PostgreSQL transfer with verification.
+[Access policies](access.md) support optional OIDC, scoped roles and
+administrative audit. [Offline transfer](transfer.md) verifies data before commit.
 Authentication, OIDC, RBAC and audit are public v0.1.0 gates; offline
 database transfer can ship later.
 
@@ -253,20 +253,36 @@ Round trips preserve IDs, timestamps, journal order and pending jobs.
 
 ### Stage 20 — Multi-instance PostgreSQL
 
-Replace single-writer bottlenecks where measurements justify it. Coordinate
-timers, expiry, outbox leases and recovery across replicas.
+[PostgreSQL replicas](ha.md) coordinate timers, expiry, outbox leases and
+recovery. [Local failover results](../test/ha/README.md) cover process loss
+under concurrent ingestion. The ordered State writer remains serialized.
 Validate externally visible HA behavior against the baseline before public v0.1.0.
 
 **Acceptance:** failover and concurrent workers preserve lifecycle invariants.
 Publish load results, failure modes, recovery objectives and independent
-monitoring guidance. SQLite remains single-instance.
+monitoring guidance. Each SQLite database has one owner.
+
+### Stage 20.1 — Autonomous replicas
+
+[Gossip HA](gossip.md) coordinates independent SQLite processes. Check
+silence convergence, webhook deduplication, loss of a sender, isolated
+delivery and stale rejoin with `task test:gossip`. Exercise live network
+partitions and measure capacity separately before production use.
+
+### Stage 20.2 — Incremental state exchange
+
+Replicate current alert and incident heads through the encrypted peer
+listener. Verify opening, renewal and resolution through different nodes,
+incident convergence and recovery of missed updates after restart.
+Acknowledgements remain local; see [ADR 0027](adr/0027-incremental-state.md).
 
 ## v1.0 — Stable standalone operation
 
 ### Stage 21 — Compatibility and release gates
 
-Stabilize public API and YAML contracts, document supported Prometheus
-protocols and migration paths, and rehearse upgrade and rollback.
+[Release checks](release-gates.md) cover API and YAML compatibility,
+supported Prometheus protocols, migration paths, upgrade and rollback.
+Public acceptance still requires the outstanding compatibility evidence.
 
 **Acceptance:** compatibility fixtures, fault tests, package verification
 and clean-install exercises pass. Operators can run standalone without an

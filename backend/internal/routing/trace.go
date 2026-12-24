@@ -174,7 +174,7 @@ func (e *engine) route(ctx context.Context, at time.Time, target string, sub Sub
 		}
 		key := binding{r.Name, sub.ID}
 		old := e.bindings[key]
-		d := Decision{At: at, Route: r.Name, Target: target, Receiver: r.Receiver, Subjects: []Subject{sub}, Action: "suppressed"}
+		d := Decision{At: at, Route: r.Name, Target: target, Receiver: r.Receiver, Action: "suppressed"}
 		covered := target == "alert" && e.coverage[sub.ID] > 0
 		switch {
 		case !eligible:
@@ -221,6 +221,19 @@ func (e *engine) route(ctx context.Context, at time.Time, target string, sub Sub
 				g = &group{id: d.GroupID, route: r, index: -1, current: map[string]Subject{}}
 				e.groups[g.id] = g
 			}
+			if e.planning {
+				e.memberships++
+				e.membershipBytes += len(sub.Name) + len(sub.SourceID) + len(sub.ID)
+				if e.memberships > maxPlanMemberships || e.membershipBytes > 64<<20 {
+					return false, ErrLimit
+				}
+				g.current[sub.ID] = sub
+				if g.index < 0 {
+					g.changed = true
+					e.plan(g, at)
+				}
+				continue
+			}
 			e.bindings[key] = g
 			if g.current[sub.ID] != sub {
 				g.changed = true
@@ -229,6 +242,10 @@ func (e *engine) route(ctx context.Context, at time.Time, target string, sub Sub
 			e.plan(g, at)
 			d.DueAt = g.due
 		}
+		if e.planning {
+			continue
+		}
+		d.Subjects = []Subject{sub}
 		if err := e.emit(d); err != nil {
 			return false, err
 		}

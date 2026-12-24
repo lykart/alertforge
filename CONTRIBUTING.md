@@ -36,7 +36,7 @@ For local Vite with an existing server, run `task frontend:install` then
 
 `task build` stages the Vite bundle for Go embedding. Use this instead of
 a bare `go build` for distribution. Edit `docs/openapi.yaml` to change the
-read contract; `npm --prefix frontend run generate` refreshes its types.
+HTTP contract; `npm --prefix frontend run generate` refreshes its types.
 After `task build`, run `task test:ui` for a Chromium smoke test with a
 temporary database, synthetic alert and random loopback port.
 
@@ -50,9 +50,11 @@ Run `task image` to build the container. With GoReleaser v2 installed,
 and checksums, replacing `dist/` without publishing. Releases use SemVer.
 
 For a versioned local build, run `task release:local VERSION=0.1.0` from a
-clean checkout with GoReleaser v2, Docker and Python 3.9+. It creates a tag
+clean checkout with GoReleaser v2, Helm, Docker and Python 3.12+. It creates a tag
 only in a disposable local clone, skips publication and copies verified
 archives, the native Linux container image and checksums to `dist/v0.1.0/`.
 Move the results elsewhere before running `task snapshot`.
+For an isolated check of committed archives use `task test:package`.
+See [release checks](docs/release-gates.md) for the full sequence.
 
 Use synthetic fixtures and redact sensitive data from reports.

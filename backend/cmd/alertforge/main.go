@@ -33,6 +33,7 @@ import (
 var version = "dev"
 
 const usage = `usage: alertforge {serve|validate|migrate} [--config alertforge.yaml] | version
+       alertforge transfer --from SOURCE.yaml --to DESTINATION.yaml
        alertforge replay [--config alertforge.yaml] --from RFC3339 --to RFC3339 [--source ID] [--label key=value ...]
        alertforge check-rules --rules FILE [--fixtures FILE]
        alertforge correlate --policy FILE [--check | --config alertforge.yaml --at RFC3339]
@@ -68,6 +69,8 @@ func runCLI(args []string, out io.Writer) error {
 		return err
 	case "check-rules", "import-alertmanager":
 		return offlineCommand(args, out)
+	case "transfer":
+		return transferCommand(args[1:], out)
 	case "serve", "validate", "migrate", "replay", "compare", "correlate", "trace-routes":
 	default:
 		return errors.New(usage)
@@ -169,6 +172,7 @@ func runCLI(args []string, out io.Writer) error {
 	}
 	var incidents *shadow.Worker
 	var adapters httpapi.Adapters
+	adapters.AlertmanagerIngest = cfg.Server.AlertmanagerIngest
 	adapters.EventStaleAfter = cfg.EventStaleAfter
 	var publisher *companion.Client
 	if g := cfg.Gateway; g != nil && (args[0] == "serve" || args[0] == "validate") {
@@ -200,7 +204,7 @@ func runCLI(args []string, out io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("notifications.policy_file: %w", err)
 		}
-		plan := routing.Planner{Policy: p, Mode: n.Mode}
+		plan := routing.Planner{Policy: p, Mode: n.Mode, Gossip: cfg.Cluster != nil}
 		if n.SuppressionFile != "" {
 			raw, err := readInput(n.SuppressionFile, 256<<10)
 			if err != nil {
@@ -217,11 +221,31 @@ func runCLI(args []string, out io.Writer) error {
 				return err
 			}
 			plan.Receivers = sender
+			for name := range n.ReceiverIntervals {
+				if len(sender.Targets()[name]) == 0 {
+					return fmt.Errorf("notifications.receiver_intervals: unknown receiver %q", name)
+				}
+			}
+			adapters.ReceiverLabels = sender.ReceiverLabels()
 			if err := plan.Validate(); err != nil {
 				return err
 			}
+		} else {
+			adapters.ReceiverLabels = make(map[string]map[string]string)
+			for _, route := range p.Routes {
+				adapters.ReceiverLabels[route.Receiver] = nil
+				for _, escalation := range route.Escalations {
+					adapters.ReceiverLabels[escalation.Receiver] = nil
+				}
+			}
 		}
-		planner = plan
+		for _, route := range p.Routes {
+			if route.Target == "alert" && route.Match == "true" && !route.Continue {
+				adapters.DefaultReceiver, adapters.DefaultGroupBy = route.Receiver, route.GroupBy
+				break
+			}
+		}
+		planner = plan.WithCache()
 	}
 	if i := cfg.Incidents; i != nil && (args[0] == "serve" || args[0] == "validate") {
 		data, err := readInput(i.PolicyFile, 256<<10)
@@ -301,11 +325,15 @@ func runCLI(args []string, out io.Writer) error {
 		return json.NewEncoder(out).Encode(result)
 	}
 
-	policies, err := auth.LoadPolicies(cfg)
+	policies, err := auth.LoadPoliciesContext(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	store, err := storage.Open(ctx, db)
+	openStore := storage.Open
+	if cfg.Cluster != nil {
+		openStore = storage.OpenGossip
+	}
+	store, err := openStore(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -321,29 +349,65 @@ func runCLI(args []string, out io.Writer) error {
 			return errors.Join(err, store.Close())
 		}
 	}
-	workerCtx, cancel := context.WithCancel(ctx)
-	var workers sync.WaitGroup
-	if w := adapters.Gateway; w != nil {
-		workers.Go(func() { w.Run(workerCtx) })
-	}
 	if w := adapters.Companion; w != nil {
 		w.Store = store
-		if w.Client != nil {
-			workers.Go(func() { w.Run(workerCtx) })
+	}
+	background, cancel := context.WithCancel(ctx)
+	var cluster *clusterState
+	if cfg.Cluster != nil {
+		var incidentVersion string
+		if incidents != nil {
+			incidentVersion = incidents.Version()
+		}
+		cluster, err = startCluster(background, cfg.Cluster, store, incidentVersion)
+		if err != nil {
+			cancel()
+			return errors.Join(err, store.Close())
+		}
+		adapters.Cluster = &httpapi.Cluster{
+			Node: cfg.Cluster.Node, Addresses: cluster.peer.Addresses, LastMerge: cluster.lastMerge.Load, Pages: cluster.pages.Load,
+			Failures: cluster.failures.Load, SettleUntil: time.Now().Add(cfg.Cluster.PeerTimeout),
 		}
 	}
-	workers.Go(func() { store.Run(workerCtx) })
-	if sender != nil {
-		workers.Go(func() { notification.RunLive(workerCtx, store, sender, cfg.Notifications.MinInterval) })
-	}
-	if cfg.Notifications != nil && cfg.Notifications.Mode == "test" {
-		workers.Go(func() { notification.Run(workerCtx, store, notification.TestSink{}) })
-	}
-	if incidents != nil {
-		workers.Go(func() { incidents.Run(workerCtx, store) })
-	}
+	var supervisor sync.WaitGroup
+	supervisor.Go(func() {
+		store.RunCoordinated(background, func(workerCtx context.Context) {
+			var workers sync.WaitGroup
+			if w := adapters.Gateway; w != nil {
+				workers.Go(func() { w.Run(workerCtx) })
+			}
+			if w := adapters.Companion; w != nil && w.Client != nil {
+				workers.Go(func() { w.Run(workerCtx) })
+			}
+			workers.Go(func() { store.Run(workerCtx) })
+			if sender != nil {
+				workers.Go(func() {
+					if cluster == nil {
+						notification.RunLiveWithIntervals(workerCtx, store, sender, cfg.Notifications.MinInterval, nil, cfg.Notifications.ReceiverIntervals)
+						return
+					}
+					select {
+					case <-workerCtx.Done():
+						return
+					case <-time.After(time.Until(adapters.Cluster.SettleUntil)):
+					}
+					notification.RunLiveWithIntervals(workerCtx, store, sender, cfg.Notifications.MinInterval, cluster.deliveries, cfg.Notifications.ReceiverIntervals)
+				})
+			}
+			if cfg.Notifications != nil && cfg.Notifications.Mode == "test" {
+				workers.Go(func() { notification.Run(workerCtx, store, notification.TestSink{}) })
+			}
+			if incidents != nil {
+				workers.Go(func() { incidents.Run(workerCtx, store) })
+			}
+			workers.Wait()
+		})
+	})
 	err = httpapi.Serve(ctx, cfg.Server.Listen, cfg.Server.InternalListen, version, store, policies, adapters)
 	cancel()
-	workers.Wait()
+	supervisor.Wait()
+	if cluster != nil {
+		err = errors.Join(err, cluster.Close())
+	}
 	return errors.Join(err, store.Close())
 }

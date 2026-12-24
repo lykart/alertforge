@@ -15,9 +15,23 @@ import (
 )
 
 type Adapters struct {
-	EventStaleAfter time.Duration
-	Companion       *companion.Worker
-	Gateway         *gateway.Worker
+	Cluster            *Cluster
+	AlertmanagerIngest bool
+	ReceiverLabels     map[string]map[string]string
+	DefaultReceiver    string
+	DefaultGroupBy     []string
+	EventStaleAfter    time.Duration
+	Companion          *companion.Worker
+	Gateway            *gateway.Worker
+}
+
+type Cluster struct {
+	Pages       func() uint64
+	Node        string
+	Addresses   func() map[string]string
+	LastMerge   func() int64
+	Failures    func() uint64
+	SettleUntil time.Time
 }
 
 func (a Adapters) routes(services, public http.Handler, policies auth.Policies) (http.Handler, http.Handler) {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -33,7 +34,8 @@ func TestDecodeMixed(t *testing.T) {
 	}
 	want := []alert.Observation{
 		{Status: alert.Firing, StartsAt: now.Add(-1), ValidUntil: now.Add(1),
-			Annotations: map[string]string{"summary": "🚀", "note": `\ud800`}},
+			GeneratorURL: "https://example.org/graph",
+			Annotations:  map[string]string{"summary": "🚀", "note": `\ud800`}},
 		{Status: alert.Resolved, EndsAt: now},
 		{Status: alert.Firing},
 		{Status: alert.Resolved, EndsAt: now.Add(-1)},
@@ -47,6 +49,60 @@ func TestDecodeMixed(t *testing.T) {
 		in := storage.Input{SourceID: "test", Labels: map[string]string{"job": "api"}, Observation: o}
 		if !reflect.DeepEqual(got[i], in) {
 			t.Errorf("alert %d: got %+v, want %+v", i, got[i], in)
+		}
+	}
+}
+
+func TestGeneratorURLActiveState(t *testing.T) {
+	ctx := t.Context()
+	s, err := storage.Open(ctx, storage.Config{SQLitePath: filepath.Join(t.TempDir(), "alerts.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	now := time.Unix(100, 0)
+	fp, err := alert.NewFingerprint("test", map[string]string{"job": "api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	for _, link := range []string{
+		"https://example.org/graph?g0.expr=up%7Bjob%3D%22api%22%7D+%3D%3D+0&g0.tab=1",
+		"http://example.org:8880/vmalert/alert?group_id=1&alert_id=2#details",
+		"",
+	} {
+		data := fmt.Sprintf(`[{"labels":{"job":"api"},"generatorURL":%q}]`, link)
+		batch, err := Decode([]byte(data), "test", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch[0].InferStart = true
+		if err := s.Apply(ctx, batch); err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.Latest(ctx, fp)
+		if err != nil || r.Occurrence.GeneratorURL != link {
+			t.Fatalf("unexpected active link: %v", err)
+		}
+		id = r.ID
+	}
+	entries, err := s.Timeline(ctx, id, 0, 10)
+	if err != nil || len(entries) != 1 || entries[0].Record.Occurrence.GeneratorURL != "" {
+		t.Fatalf("unexpected generator metadata in history or extra changes: %v", err)
+	}
+}
+
+func TestDecodeDropsUnsafeGeneratorURL(t *testing.T) {
+	for i, link := range []string{
+		"/graph", "javascript:void(0)", "http://:9090", "https://example.org/%zz",
+		"https://user@example.org/", "https://user:placeholder@example.org/",
+		"https://example.org/?access_%74oken=placeholder", "https://example.org/#apiKey=placeholder",
+		"https://example.org/?X-Amz-Signature=placeholder",
+	} {
+		data := fmt.Sprintf(`[{"labels":{"job":"api"},"generatorURL":%q}]`, link)
+		batch, err := Decode([]byte(data), "test", time.Unix(100, 0))
+		if err != nil || len(batch) != 1 || batch[0].Observation.GeneratorURL != "" {
+			t.Errorf("case %d: expected an alert without a generator link", i)
 		}
 	}
 }

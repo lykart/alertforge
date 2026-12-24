@@ -13,8 +13,12 @@ into many. A label supplied by the sender cannot authenticate its origin.
 Enable the route only for configured sources. Derive the logical source
 from one bearer credential, never from a label or query parameter. Validate
 the full array against one observation time before applying it atomically.
-Allow eight concurrent ingestion requests. Return 503 on saturation or
-storage failure and 204 only after the state transaction commits.
+Admit up to 100 requests per handler. Only 32 may read, decode and
+commit batches concurrently. The rest wait up to eighteen seconds before
+reading their bodies, releasing their place on cancellation. Storage has
+a separate twelve-second timeout. Return 503 on saturation, queue timeout
+or storage failure and 204 only after the state transaction commits.
+See [ADR 0029](0029-live-delivery.md) for SQLite group commits.
 
 Treat zero timestamps as absent. Infer a missing start under the state writer
 lock. Reuse an unexpired firing period's start or open at observation time.

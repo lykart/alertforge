@@ -1,0 +1,11 @@
+{{ define "demo.telegram" -}}
+[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} / {{ .GroupLabels.cluster }}
+{{ .Receiver }}: {{ len .Alerts.Firing }} firing, {{ len .Alerts.Resolved }} resolved
+{{- range .Alerts }}
+{{ .Labels.instance }}: {{ .Annotations.summary }} ({{ .StartsAt | date "15:04:05" }})
+{{- with .GeneratorURL }}
+{{ . }}
+{{- end }}
+{{- end }}
+{{ .ExternalURL }}
+{{- end }}

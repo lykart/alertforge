@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"math"
 	"time"
 
 	"github.com/lykart/alertforge/internal/notification"
@@ -86,6 +87,7 @@ func (s *Store) planNotifications(ctx context.Context, q *db.Queries, now time.T
 		if err != nil || !due {
 			return err
 		}
+		return s.planAdditions(ctx, q, now, nil)
 	}
 	checkpoint, err := q.RoutingCheckpoint(ctx)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -104,63 +106,124 @@ type RoutingInputs struct {
 	next      time.Time
 }
 
-func (s *Store) routingInputs(ctx context.Context, q *db.Queries, now time.Time, inputs *RoutingInputs) error {
-	alerts, err := q.RoutingAlerts(ctx, sql.NullInt64{Int64: now.UnixNano(), Valid: true})
+type incrementalPlanner interface {
+	PlanAdditions(context.Context, string, time.Time, []Entry, int) (string, time.Time, notification.Batch, error)
+}
+
+// Only new identities can be appended without removing existing memberships.
+func (s *Store) planAdditions(ctx context.Context, q *db.Queries, at time.Time, added []Entry) error {
+	full := func() error { return s.planNotifications(ctx, q, at, true) }
+	p, ok := s.planner.(incrementalPlanner)
+	if !ok || s.companionSource != "" {
+		return full()
+	}
+	cp, err := q.RoutingCheckpoint(ctx)
 	if err != nil {
 		return err
 	}
-	incidents, err := q.RoutingIncidents(ctx)
+	if cp.SuppressionNs != 0 {
+		return full()
+	}
+	for _, entry := range added {
+		deadline := entry.Record.Occurrence.ValidUntil
+		if !deadline.After(at) || deadline.UnixNano() == math.MaxInt64 {
+			return full()
+		}
+	}
+	count, size, deadline, incidents, err := q.ActiveSize(ctx, at.UnixNano(), maxActiveEntries+1)
 	if err != nil {
 		return err
 	}
-	if len(alerts)+len(incidents) > maxRecordingEntries {
+	if count > maxActiveEntries || size > maxActiveBytes {
 		return ErrRecordingLimit
 	}
-	remaining := maxRecordingBytes
-	entries := make([]Entry, 0, len(alerts))
-	for _, raw := range alerts {
-		remaining -= len(raw)
-		if remaining < 0 {
-			return ErrRecordingLimit
-		}
-		var r Record
-		if err := json.Unmarshal([]byte(raw), &r); err != nil {
-			return err
-		}
-		if s.companionSource != "" && r.SourceID == s.companionSource {
-			continue
-		}
-		if r.ChangeKind == "" {
-			r.ChangeKind, r.ChangeAt, r.ChangeRevision = "opened", r.Occurrence.FirstSeenAt, 1
-		}
-		entries = append(entries, Entry{Sequence: int64(r.ChangeRevision), Kind: r.ChangeKind, ObservedAt: r.ChangeAt, Record: r})
-		if inputs.next.IsZero() || r.Occurrence.ValidUntil.Before(inputs.next) {
-			inputs.next = r.Occurrence.ValidUntil
-		}
+	if incidents || count == 0 {
+		return full()
 	}
-	decisions := make([]Decision, 0, len(incidents))
-	for _, row := range incidents {
-		remaining -= len(row.Snapshot)
-		if remaining < 0 {
-			return ErrRecordingLimit
-		}
-		d := Decision{Sequence: row.Seq}
-		if err := json.Unmarshal([]byte(row.Snapshot), &d.Incident); err != nil {
+	snapshot, due, batch, err := p.PlanAdditions(ctx, cp.Snapshot, at.UTC(), added, count)
+	if err != nil {
+		return err
+	}
+	if snapshot == "" {
+		return full()
+	}
+	return savePlan(ctx, q, cp, snapshot, time.Unix(0, deadline).UTC(), due, batch)
+}
+
+func (s *Store) routingInputs(ctx context.Context, q *db.Queries, now time.Time, inputs *RoutingInputs) error {
+	const page = 512
+	left, remaining := maxActiveEntries, maxActiveBytes
+	alerts := db.RoutingAlertsParams{AfterNs: min(now.UnixNano(), math.MaxInt64-1) + 1, PageSize: page}
+	for {
+		rows, err := q.RoutingAlerts(ctx, alerts)
+		if err != nil {
 			return err
 		}
-		passive := false
-		for _, m := range d.Incident.Members {
-			if s.companionSource != "" && m.SourceID == s.companionSource {
-				passive = true
-				break
+		left -= len(rows)
+		if left < 0 {
+			return ErrRecordingLimit
+		}
+		for _, row := range rows {
+			remaining -= len(row.Snapshot)
+			if remaining < 0 {
+				return ErrRecordingLimit
+			}
+			var r Record
+			if err := json.Unmarshal([]byte(row.Snapshot), &r); err != nil {
+				return err
+			}
+			if s.companionSource != "" && r.SourceID == s.companionSource {
+				continue
+			}
+			if r.ChangeKind == "" {
+				r.ChangeKind, r.ChangeAt, r.ChangeRevision = "opened", r.Occurrence.FirstSeenAt, 1
+			}
+			inputs.Alerts = append(inputs.Alerts, Entry{Sequence: int64(r.ChangeRevision), Kind: r.ChangeKind, ObservedAt: r.ChangeAt, Record: r})
+			if inputs.next.IsZero() || r.Occurrence.ValidUntil.Before(inputs.next) {
+				inputs.next = r.Occurrence.ValidUntil
 			}
 		}
-		if !passive {
-			decisions = append(decisions, d)
+		if len(rows) < page {
+			break
 		}
+		last := rows[len(rows)-1]
+		alerts.AfterNs, alerts.AfterKey = last.DeadlineNs.Int64, last.Fingerprint
 	}
-	inputs.Alerts, inputs.Incidents = entries, decisions
-	return nil
+	incidents := db.RoutingIncidentsParams{Limit: page}
+	for {
+		rows, err := q.RoutingIncidents(ctx, incidents)
+		if err != nil {
+			return err
+		}
+		left -= len(rows)
+		if left < 0 {
+			return ErrRecordingLimit
+		}
+		for _, row := range rows {
+			remaining -= len(row.Snapshot)
+			if remaining < 0 {
+				return ErrRecordingLimit
+			}
+			d := Decision{Sequence: row.Seq}
+			if err := json.Unmarshal([]byte(row.Snapshot), &d.Incident); err != nil {
+				return err
+			}
+			passive := false
+			for _, m := range d.Incident.Members {
+				if s.companionSource != "" && m.SourceID == s.companionSource {
+					passive = true
+					break
+				}
+			}
+			if !passive {
+				inputs.Incidents = append(inputs.Incidents, d)
+			}
+		}
+		if len(rows) < page {
+			return nil
+		}
+		incidents.Seq = rows[len(rows)-1].Seq
+	}
 }
 
 func (s *Store) reconcile(ctx context.Context, q *db.Queries, now time.Time, checkpoint db.RoutingCheckpointRow, inputs RoutingInputs) error {
@@ -173,7 +236,11 @@ func (s *Store) reconcile(ctx context.Context, q *db.Queries, now time.Time, che
 	if err != nil {
 		return err
 	}
-	if len(snapshot) > maxRecordingBytes {
+	return savePlan(ctx, q, checkpoint, snapshot, next, due, batch)
+}
+
+func savePlan(ctx context.Context, q *db.Queries, checkpoint db.RoutingCheckpointRow, snapshot string, next, due time.Time, batch notification.Batch) error {
+	if len(snapshot) > maxActiveBytes {
 		return ErrRecordingLimit
 	}
 	if !due.IsZero() && (next.IsZero() || due.Before(next)) {
@@ -183,7 +250,7 @@ func (s *Store) reconcile(ctx context.Context, q *db.Queries, now time.Time, che
 	if !next.IsZero() {
 		ns = next.UnixNano()
 	}
-	if batch.Reset || len(batch.Invalidate) > 0 || len(batch.Jobs) > 0 {
+	if batch.Reset || len(batch.Invalidate) > 0 || len(batch.Prune) > 0 || len(batch.Jobs) > 0 {
 		if err := saveNotifications(ctx, q, batch); err != nil {
 			return err
 		}

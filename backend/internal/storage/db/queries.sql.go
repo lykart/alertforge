@@ -22,6 +22,33 @@ func (q *Queries) Acknowledge(ctx context.Context, seq int64) (int64, error) {
 	return result.RowsAffected()
 }
 
+const activeGroupNotifications = `-- name: ActiveGroupNotifications :many
+SELECT snapshot FROM notifications WHERE group_id = $1 AND status IN ('pending', 'retry', 'sending')
+`
+
+func (q *Queries) ActiveGroupNotifications(ctx context.Context, groupID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, activeGroupNotifications, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var snapshot string
+		if err := rows.Scan(&snapshot); err != nil {
+			return nil, err
+		}
+		items = append(items, snapshot)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const adapterCheckpoint = `-- name: AdapterCheckpoint :one
 SELECT snapshot FROM adapter_checkpoints WHERE adapter = $1
 `
@@ -194,28 +221,6 @@ func (q *Queries) Due(ctx context.Context, arg DueParams) ([]string, error) {
 		return nil, err
 	}
 	return items, nil
-}
-
-const dueNotification = `-- name: DueNotification :one
-SELECT seq, id, group_id, status, updated_ns, due_ns, attempts, snapshot, size_bytes FROM notifications WHERE due_ns <= $1 AND status IN ('pending', 'retry', 'sending')
-ORDER BY due_ns, seq LIMIT 1
-`
-
-func (q *Queries) DueNotification(ctx context.Context, dueNs int64) (Notification, error) {
-	row := q.db.QueryRowContext(ctx, dueNotification, dueNs)
-	var i Notification
-	err := row.Scan(
-		&i.Seq,
-		&i.ID,
-		&i.GroupID,
-		&i.Status,
-		&i.UpdatedNs,
-		&i.DueNs,
-		&i.Attempts,
-		&i.Snapshot,
-		&i.SizeBytes,
-	)
-	return i, err
 }
 
 const enqueue = `-- name: Enqueue :exec
@@ -437,6 +442,32 @@ func (q *Queries) Historical(ctx context.Context, arg HistoricalParams) (Histori
 	return i, err
 }
 
+const insertAdminAudit = `-- name: InsertAdminAudit :exec
+INSERT INTO admin_audit (seq, at_ns, actor, action, resource, revision)
+VALUES ($1, $2, $3, $4, $5, $6)
+`
+
+type InsertAdminAuditParams struct {
+	Seq      int64
+	AtNs     int64
+	Actor    string
+	Action   string
+	Resource string
+	Revision int64
+}
+
+func (q *Queries) InsertAdminAudit(ctx context.Context, arg InsertAdminAuditParams) error {
+	_, err := q.db.ExecContext(ctx, insertAdminAudit,
+		arg.Seq,
+		arg.AtNs,
+		arg.Actor,
+		arg.Action,
+		arg.Resource,
+		arg.Revision,
+	)
+	return err
+}
+
 const insertNotification = `-- name: InsertNotification :exec
 INSERT INTO notifications (seq, id, group_id, status, updated_ns, due_ns, snapshot, size_bytes)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING
@@ -504,6 +535,45 @@ type InvalidateNotificationsParams struct {
 func (q *Queries) InvalidateNotifications(ctx context.Context, arg InvalidateNotificationsParams) error {
 	_, err := q.db.ExecContext(ctx, invalidateNotifications, arg.UpdatedNs, arg.GroupID)
 	return err
+}
+
+const listAdminAudit = `-- name: ListAdminAudit :many
+SELECT seq, at_ns, actor, action, resource, revision FROM admin_audit WHERE seq <= $1 ORDER BY seq DESC LIMIT $2
+`
+
+type ListAdminAuditParams struct {
+	Seq   int64
+	Limit int32
+}
+
+func (q *Queries) ListAdminAudit(ctx context.Context, arg ListAdminAuditParams) ([]AdminAudit, error) {
+	rows, err := q.db.QueryContext(ctx, listAdminAudit, arg.Seq, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdminAudit
+	for rows.Next() {
+		var i AdminAudit
+		if err := rows.Scan(
+			&i.Seq,
+			&i.AtNs,
+			&i.Actor,
+			&i.Action,
+			&i.Resource,
+			&i.Revision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const nextDecision = `-- name: NextDecision :one
@@ -873,22 +943,37 @@ func (q *Queries) ResetNotifications(ctx context.Context, updatedNs int64) error
 }
 
 const routingAlerts = `-- name: RoutingAlerts :many
-SELECT snapshot FROM alert_state WHERE deadline_ns > $1 AND deadline_ns < 9223372036854775807 ORDER BY fingerprint LIMIT 10001
+SELECT deadline_ns, fingerprint, snapshot FROM alert_state
+WHERE deadline_ns IS NOT NULL AND deadline_ns < 9223372036854775807
+AND (deadline_ns, fingerprint) > (CAST($1 AS BIGINT), COALESCE(CAST($2 AS TEXT), ''))
+ORDER BY deadline_ns, fingerprint LIMIT $3
 `
 
-func (q *Queries) RoutingAlerts(ctx context.Context, deadlineNs sql.NullInt64) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, routingAlerts, deadlineNs)
+type RoutingAlertsParams struct {
+	AfterNs  int64
+	AfterKey string
+	PageSize int32
+}
+
+type RoutingAlertsRow struct {
+	DeadlineNs  sql.NullInt64
+	Fingerprint string
+	Snapshot    string
+}
+
+func (q *Queries) RoutingAlerts(ctx context.Context, arg RoutingAlertsParams) ([]RoutingAlertsRow, error) {
+	rows, err := q.db.QueryContext(ctx, routingAlerts, arg.AfterNs, arg.AfterKey, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []RoutingAlertsRow
 	for rows.Next() {
-		var snapshot string
-		if err := rows.Scan(&snapshot); err != nil {
+		var i RoutingAlertsRow
+		if err := rows.Scan(&i.DeadlineNs, &i.Fingerprint, &i.Snapshot); err != nil {
 			return nil, err
 		}
-		items = append(items, snapshot)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -928,16 +1013,22 @@ func (q *Queries) RoutingDue(ctx context.Context, nextNs int64) (bool, error) {
 }
 
 const routingIncidents = `-- name: RoutingIncidents :many
-SELECT seq, snapshot FROM incident_decisions WHERE is_latest AND state <> 'resolved' ORDER BY seq LIMIT 10001
+SELECT seq, snapshot FROM incident_decisions WHERE is_latest AND state <> 'resolved' AND seq > $1
+ORDER BY seq LIMIT $2
 `
+
+type RoutingIncidentsParams struct {
+	Seq   int64
+	Limit int32
+}
 
 type RoutingIncidentsRow struct {
 	Seq      int64
 	Snapshot string
 }
 
-func (q *Queries) RoutingIncidents(ctx context.Context) ([]RoutingIncidentsRow, error) {
-	rows, err := q.db.QueryContext(ctx, routingIncidents)
+func (q *Queries) RoutingIncidents(ctx context.Context, arg RoutingIncidentsParams) ([]RoutingIncidentsRow, error) {
+	rows, err := q.db.QueryContext(ctx, routingIncidents, arg.Seq, arg.Limit)
 	if err != nil {
 		return nil, err
 	}

@@ -236,7 +236,7 @@ func checkNotifications(t *testing.T, cfg Config) {
 	}
 
 	b := notification.Job{ID: "b", GroupID: "one", Status: "pending"}
-	c := notification.Job{ID: "c", GroupID: "one", Status: "pending"}
+	c := notification.Job{ID: "c", GroupID: "one", Integration: "other", Status: "pending"}
 	d := notification.Job{ID: "d", GroupID: "two", Status: "pending"}
 	save(notification.Batch{Jobs: []notification.Job{b, c, d}})
 	finish(claim("b", 1), "retry")

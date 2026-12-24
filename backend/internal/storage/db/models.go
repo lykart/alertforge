@@ -8,6 +8,15 @@ import (
 	"database/sql"
 )
 
+type AdminAudit struct {
+	Seq      int64
+	AtNs     int64
+	Actor    string
+	Action   string
+	Resource string
+	Revision int64
+}
+
 type EventDaily struct {
 	DayUtc        string
 	SourceID      string

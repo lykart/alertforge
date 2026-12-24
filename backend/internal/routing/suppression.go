@@ -40,6 +40,7 @@ func (p Planner) effects(ctx context.Context, at time.Time, inputs map[string]de
 		subjects = append(subjects, suppression.Subject{ID: id, SourceID: source, Labels: labels})
 	}
 	effects, next = p.Suppression.Evaluate(at, subjects)
+	remaining := 128 << 20
 	for _, s := range silences {
 		if err := ctx.Err(); err != nil {
 			return nil, time.Time{}, err
@@ -55,10 +56,15 @@ func (p Planner) effects(ctx context.Context, at time.Time, inputs map[string]de
 			if err != nil {
 				return nil, time.Time{}, err
 			}
+			reason := "silence:" + s.ID
 			for _, sub := range subjects {
 				if match.Matches(sub.Labels) {
+					remaining -= len(reason) + 3
+					if remaining < 0 {
+						return nil, time.Time{}, storage.ErrRecordingLimit
+					}
 					e := effects[sub.ID]
-					e.Reasons = append(e.Reasons, "silence:"+s.ID)
+					e.Reasons = append(e.Reasons, reason)
 					effects[sub.ID] = e
 				}
 			}

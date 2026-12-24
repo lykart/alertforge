@@ -1,7 +1,10 @@
 package routing
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -10,6 +13,141 @@ import (
 	"github.com/lykart/alertforge/internal/storage"
 	"github.com/lykart/alertforge/internal/suppression"
 )
+
+func TestIncrementalGroupMembership(t *testing.T) {
+	p, err := Parse([]byte(routingHeader + `- {name: load, target: alert, receiver: sink, match: 'true', group_by: [alertname], group_wait: 3s, group_interval: 2s}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	planner := Planner{Policy: p, Mode: "shadow"}
+	var alerts []storage.Entry
+	for i, name := range []string{"Load", "Load", "Lag", "Load"} {
+		alerts = append(alerts, storage.Entry{Sequence: 1, Kind: "opened", ObservedAt: instant(i), Record: storage.Record{
+			ID: fmt.Sprint(i), SourceID: "west", Labels: map[string]string{"alertname": name}, Occurrence: alert.Occurrence{Status: alert.Firing, ValidUntil: instant(300)},
+		}})
+	}
+	ctx := t.Context()
+	cp, _, _, err := planner.Plan(ctx, "", instant(0), alerts[:1], nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(at, from, to int) {
+		t.Helper()
+		expected, due, batch, err := planner.Plan(ctx, cp, instant(at), alerts[:to], nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, next, jobs, err := planner.PlanAdditions(ctx, cp, instant(at), alerts[from:to], to)
+		if err != nil || expected != got || !next.Equal(due) || !reflect.DeepEqual(jobs, batch) {
+			t.Fatalf("incremental plan differs at %d: %v", at, err)
+		}
+		cp = got
+	}
+	check(2, 1, 3)
+	cp, _, _, err = planner.Plan(ctx, cp, instant(3), alerts[:3], nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(4, 3, 4)
+	if stale, _, _, err := planner.PlanAdditions(ctx, cp, instant(4), alerts[:1], 4); err != nil || stale != "" {
+		t.Fatalf("stale membership reused: %v", err)
+	}
+	planner = Planner{Policy: p, Mode: "live", Receivers: splitTargets{}}.WithCache()
+	cp, _, _, err = planner.Plan(ctx, "", instant(0), alerts[:1], nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(2, 1, 3)
+	check(3, 3, 3)
+	check(4, 3, 4)
+	check(5, 4, 4)
+	planner.Suppression, err = suppression.Parse([]byte(`apiVersion: alertforge.io/v1alpha1
+kind: SuppressionPolicy
+inhibit_rules:
+  - name: critical-over-warning
+    source_matchers: [{name: severity, op: '=', value: critical}]
+    target_matchers: [{name: severity, op: '=', value: warning}]
+    equal: [alertname]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alerts[0].Record.Labels["severity"] = "warning"
+	alerts[3].Record.Labels["severity"] = "critical"
+	cp, _, _, err = planner.Plan(ctx, "", instant(0), alerts[:1], nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(2, 1, 3)
+	if stale, _, _, err := planner.PlanAdditions(ctx, cp, instant(3), alerts[3:], 4); err != nil || stale != "" {
+		t.Fatalf("new inhibition source did not force reevaluation: %v", err)
+	}
+	cp, _, jobs, err := planner.Plan(ctx, cp, instant(3), alerts, nil, nil)
+	if err != nil || len(jobs.Jobs) == 0 {
+		t.Fatalf("source evaluation: %v", err)
+	}
+	for _, job := range jobs.Jobs {
+		for _, sub := range job.Subjects {
+			if sub.ID == "0" {
+				t.Fatal("inhibited member was delivered")
+			}
+		}
+	}
+	if stale, _, _, err := planner.PlanAdditions(ctx, cp, instant(4), nil, 4); err != nil || stale != "" {
+		t.Fatalf("reused groups with active inhibition source: %v", err)
+	}
+}
+
+func TestLargeShadowGroup(t *testing.T) {
+	p, err := Parse([]byte(routingHeader + `- {name: load, target: alert, receiver: sink, match: 'true', group_by: [alertname], group_wait: 30s}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const count = 100_000
+	alerts := make([]storage.Entry, count)
+	for i := range alerts {
+		alerts[i] = storage.Entry{Sequence: 1, Kind: "opened", ObservedAt: instant(0), Record: storage.Record{
+			ID: fmt.Sprintf("00000000-0000-0000-0000-%012d", count-i), SourceID: "west",
+			Labels:     map[string]string{"alertname": "HighLoad", "instance": fmt.Sprintf("node-%d", i)},
+			Occurrence: alert.Occurrence{Status: alert.Firing, ValidUntil: instant(300)},
+		}}
+	}
+	planner := Planner{Policy: p, Mode: "shadow"}
+	cp, due, batch, err := planner.Plan(t.Context(), "", instant(0), alerts, nil, nil)
+	if err != nil || len(batch.Jobs) != 0 || !due.Equal(instant(30)) {
+		t.Fatalf("group wait: %v %d %v", due, len(batch.Jobs), err)
+	}
+	cp, _, batch, err = planner.Plan(t.Context(), cp, due, alerts, nil, nil)
+	if err != nil || len(batch.Jobs) != 1 || len(cp) > 128<<20 {
+		t.Fatalf("opening: %d bytes, %d jobs, %v", len(cp), len(batch.Jobs), err)
+	}
+	job := batch.Jobs[0]
+	if job.Action != "open" || job.Status != "shadow" || len(job.Subjects) != count {
+		t.Fatalf("opening: %s %s %d", job.Action, job.Status, len(job.Subjects))
+	}
+	for i, sub := range job.Subjects {
+		if sub.ID != alerts[count-1-i].Record.ID {
+			t.Fatalf("unexpected subject at %d", i)
+		}
+	}
+	_, _, batch, err = planner.Plan(t.Context(), cp, instant(31), alerts, nil, nil)
+	if err != nil || len(batch.Jobs) != 0 || len(batch.Invalidate) != 0 {
+		t.Fatalf("restart: %d jobs, %d invalidations, %v", len(batch.Jobs), len(batch.Invalidate), err)
+	}
+	planner.Mode = "test"
+	if _, _, _, err := planner.Plan(t.Context(), "", instant(0), alerts, nil, nil); !errors.Is(err, ErrLimit) {
+		t.Fatalf("oversized pending group before group_wait: %v", err)
+	}
+}
+
+func TestDeliveryEvidenceLimit(t *testing.T) {
+	s := schedule{planning: true}
+	if err := s.emit(Decision{Action: "open", Subjects: make([]Subject, 50_001)}); !errors.Is(err, ErrLimit) {
+		t.Fatalf("oversized delivery: %v", err)
+	}
+}
 
 func TestDurableRouting(t *testing.T) {
 	ctx := t.Context()
@@ -164,6 +302,16 @@ schedules:
 	check(3, "", 0)
 	must(s.Close())
 	s = open(4)
+	rows, err := s.ActiveAlerts(ctx, instant(4))
+	must(err)
+	if len(rows) != 2 {
+		t.Fatalf("active alerts: %+v", rows)
+	}
+	for _, row := range rows {
+		if len(row.SilencedBy) == 0 || len(row.Groups) != 1 || row.Groups[0].ID != j.GroupID || row.Groups[0].Receiver != "primary" {
+			t.Fatalf("lost suppressed group after restart: %+v", row)
+		}
+	}
 	view, err := s.Suppression(ctx)
 	must(err)
 	if len(view.Muted) != 2 || len(view.Muted[j.Subjects[0].ID])+len(view.Muted[j.Subjects[1].ID]) != 3 {

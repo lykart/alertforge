@@ -73,10 +73,15 @@ func registerSilences(mux *http.ServeMux, store silenceStore, policies auth.Poli
 		if data == nil {
 			data = []suppression.Silence{}
 		}
+		writable := policies.Silences != nil
+		if writable && policies.Silences.Restricted() {
+			_, status := policies.Silences.Authorize(r)
+			writable = status == 0
+		}
 		silenceResponse(w, struct {
 			Data     []suppression.Silence `json:"data"`
 			Writable bool                  `json:"writable"`
-		}{data, policies.Silences != nil}, err)
+		}{data, writable}, err)
 	}
 	mux.HandleFunc("GET /api/v1/silences", handle)
 	mux.HandleFunc("GET /api/v1/silences/{id}", handle)

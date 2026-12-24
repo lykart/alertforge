@@ -48,7 +48,16 @@ type dispatchSender func(context.Context, Job) error
 func (s dispatchSender) Send(ctx context.Context, j Job) error { return s(ctx, j) }
 
 func dispatchOne(ctx context.Context, q Queue, sender Sender, now func() time.Time) bool {
-	return dispatcher{mode: "test"}.dispatchOne(ctx, q, sender, now)
+	d := dispatcher{mode: "test"}
+	return d.dispatchOne(ctx, q, sender, now)
+}
+
+func (d *dispatcher) dispatchOne(ctx context.Context, q Queue, sender Sender, now func() time.Time) bool {
+	c := d.claim(ctx, q, now, 0)
+	if c == nil {
+		return false
+	}
+	return d.deliver(ctx, q, sender, now, c)
 }
 
 func TestDispatchRecovery(t *testing.T) {
@@ -278,6 +287,112 @@ func TestLiveWaitCancellation(t *testing.T) {
 		<-done
 		if calls != 1 || q[1].job.Status != "sending" || !time.Now().Equal(start) {
 			t.Fatal("cancellation did not interrupt the receiver wait")
+		}
+	})
+}
+
+func TestDispatchParallelGroups(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		q := make(liveQueue, dispatchLimit+2)
+		for i := range q {
+			id := fmt.Sprint(i)
+			q[i].job = Job{ID: id, GroupID: id, Mode: "live", Receiver: "ops"}
+		}
+		q[1].job.GroupID = "0"
+		started := make(chan string, len(q))
+		release := make(chan struct{})
+		sender := dispatchSender(func(ctx context.Context, j Job) error {
+			started <- j.ID
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			RunLive(ctx, q, sender, 0)
+		}()
+		synctest.Wait()
+		if len(started) != dispatchLimit-1 || q[dispatchLimit].job.Attempts != 0 {
+			t.Fatal("expected bounded parallel claims and one blocked group")
+		}
+		for len(started) > 0 {
+			if <-started == "1" {
+				t.Fatal("second send overtook the first in its group")
+			}
+		}
+		close(release)
+		synctest.Wait()
+		cancel()
+		<-done
+		for _, item := range q {
+			if item.job.Status != "delivered" || item.job.Attempts != 1 {
+				t.Fatalf("unexpected completion: %+v", item.job)
+			}
+		}
+	})
+}
+
+func TestDispatchIdleAndReceiverIntervals(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		q := make(liveQueue, 4)
+		start := time.Now()
+		for i, receiver := range []string{"fast", "default", "fast", "default"} {
+			id := fmt.Sprint(i)
+			q[i].job = Job{ID: id, GroupID: id, Mode: "live", Receiver: receiver}
+			q[i].expires = start.Add(time.Millisecond)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			RunLiveWithIntervals(ctx, q, dispatchSender(func(context.Context, Job) error {
+				time.Sleep(time.Second)
+				return nil
+			}), time.Second, nil, map[string]time.Duration{"fast": 100 * time.Millisecond})
+		}()
+		time.Sleep(2050 * time.Millisecond)
+		synctest.Wait()
+		cancel()
+		<-done
+		if q[0].finished.IsZero() || q[0].finished.After(start.Add(1050*time.Millisecond)) ||
+			!q[1].finished.Equal(q[0].finished) || q[2].finished.Sub(q[0].finished) != 100*time.Millisecond ||
+			q[3].finished.Sub(q[1].finished) != time.Second {
+			t.Fatalf("unexpected receiver timing: %v", q)
+		}
+	})
+}
+
+func TestDispatchConcurrentGossipDedup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		q := liveQueue{{job: gossipJob()}, {job: gossipJob()}}
+		q[0].job.CreatedAt, q[1].job.CreatedAt = time.Now(), time.Now()
+		q[1].job.ID, q[1].job.GroupID = "another", "different"
+		sent := make(chan string, 2)
+		sender := dispatchSender(func(_ context.Context, j Job) error {
+			sent <- j.ID
+			time.Sleep(time.Second)
+			return nil
+		})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			RunLiveWithGossip(ctx, q, sender, 0, NewGossip("a", 0, nil))
+		}()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		cancel()
+		<-done
+		if len(sent) != 1 || <-sent != "local" || q[1].job.Status != "delivered" {
+			t.Fatal("concurrent claims bypassed gossip deduplication")
 		}
 	})
 }

@@ -1,5 +1,17 @@
 apiVersion: 1
 datasources:
+  - name: AlertForge Alertmanager
+    uid: alertforge-am
+    type: alertmanager
+    access: proxy
+    url: $ALERTFORGE_URL
+    editable: false
+    jsonData:
+      implementation: prometheus
+      handleGrafanaManagedAlerts: false
+      httpHeaderName1: Authorization
+    secureJsonData:
+      httpHeaderValue1: Bearer $ALERTFORGE_READER_TOKEN
   - name: AlertForge History
     uid: alertforge-history
     type: yesoreyeram-infinity-datasource

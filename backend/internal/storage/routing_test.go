@@ -9,7 +9,60 @@ import (
 	"time"
 
 	"github.com/lykart/alertforge/internal/incident"
+	"github.com/lykart/alertforge/internal/storage/db"
 )
+
+func TestRoutingInputPages(t *testing.T) {
+	testStorageBackends(t, func(t *testing.T, cfg Config) {
+		ctx := t.Context()
+		if err := Migrate(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		_, err = s.state.ExecContext(ctx, `WITH RECURSIVE n(i) AS (
+			SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 10003
+		) INSERT INTO alert_state (fingerprint, deadline_ns, snapshot)
+		SELECT CAST(i AS TEXT), CASE WHEN i=1 THEN 1 WHEN i=2 THEN 9223372036854775807 ELSE 2 END,
+			'{"ID":"' || CAST(i AS TEXT) || '"}' FROM n`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.state.ExecContext(ctx, `WITH RECURSIVE n(i) AS (
+			SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 1024
+		) INSERT INTO incident_decisions (seq, incident_id, state, updated_ns, is_latest, reason, snapshot, size_bytes)
+		SELECT i, CAST(i AS TEXT), 'active', 1, TRUE, '', '{}', 2 FROM n`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got RoutingInputs
+		err = transaction(ctx, s.state, func(q *db.Queries) error {
+			return s.routingInputs(ctx, q, time.Unix(0, 1), &got)
+		})
+		if err != nil || len(got.Alerts) != 10001 || len(got.Incidents) != 1024 {
+			t.Fatalf("alerts=%d incidents=%d err=%v", len(got.Alerts), len(got.Incidents), err)
+		}
+		n, size, deadline, open, err := db.New(s.state).ActiveSize(ctx, 1, maxActiveEntries+1)
+		if err != nil || n != len(got.Alerts) || size <= 0 || deadline != 2 || !open {
+			t.Fatalf("active budget: %d %d %t %v", n, size, open, err)
+		}
+		seen := map[string]bool{"1": true, "2": true}
+		for _, a := range got.Alerts {
+			if seen[a.Record.ID] {
+				t.Fatalf("duplicate or ineligible alert %s", a.Record.ID)
+			}
+			seen[a.Record.ID] = true
+		}
+		for i, d := range got.Incidents {
+			if d.Sequence != int64(i+1) {
+				t.Fatalf("unexpected incident sequence %d", d.Sequence)
+			}
+		}
+	})
+}
 
 func TestRoutingDecisions(t *testing.T) {
 	testStorageBackends(t, checkRoutingDecisions)

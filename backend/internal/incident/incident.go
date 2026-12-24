@@ -45,6 +45,7 @@ type Incident struct {
 	UpdatedAt   time.Time   `json:"updatedAt"`
 	Deadline    time.Time   `json:"deadline,omitzero"`
 	Transitions []time.Time `json:"transitions,omitempty"`
+	Superseded  bool        `json:"superseded,omitempty"`
 }
 
 func (g Group) snapshot() Group {
@@ -59,7 +60,7 @@ func (g Group) snapshot() Group {
 	return g
 }
 
-func severity(members []Member) string {
+func Severity(members []Member) string {
 	level := "unknown"
 	for _, m := range members {
 		switch strings.ToLower(m.Severity) {
@@ -76,13 +77,17 @@ func severity(members []Member) string {
 	return level
 }
 
+func ID(groupID string, createdAt time.Time) string {
+	name := "https://github.com/lykart/alertforge/incident/" + groupID + "/" + createdAt.UTC().Format(time.RFC3339Nano)
+	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(name)).String()
+}
+
 func Advance(previous *Incident, group *Group, now time.Time, settings Settings) (Incident, string) {
 	now = now.UTC()
 	if previous == nil || (previous.State == "resolved" && group != nil) {
-		name := "https://github.com/lykart/alertforge/incident/" + group.GroupID + "/" + now.Format(time.RFC3339Nano)
 		next := Incident{
-			ID:    uuid.NewSHA1(uuid.NameSpaceURL, []byte(name)).String(),
-			Group: group.snapshot(), Severity: severity(group.Members),
+			ID:    ID(group.GroupID, now),
+			Group: group.snapshot(), Severity: Severity(group.Members),
 			State: "active", CreatedAt: now, UpdatedAt: now,
 		}
 		if settings.Wait > 0 {
@@ -97,7 +102,7 @@ func Advance(previous *Incident, group *Group, now time.Time, settings Settings)
 	if group != nil {
 		next.Group = group.snapshot()
 		if !slices.Equal(next.Members, previous.Members) || !maps.Equal(next.Labels, previous.Labels) {
-			next.Severity = severity(next.Members)
+			next.Severity = Severity(next.Members)
 			reason = "members_changed"
 		}
 	} else {

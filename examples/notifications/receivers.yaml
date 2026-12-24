@@ -1,0 +1,13 @@
+route:
+  receiver: demo
+templates:
+  - templates/*.tmpl
+receivers:
+  - name: demo
+    telegram_configs:
+      - api_url: http://127.0.0.1:8081
+        bot_token: "123:synthetic"
+        chat_id: 1
+        parse_mode: ""
+        send_resolved: true
+        message: '{{ template "demo.telegram" . }}'

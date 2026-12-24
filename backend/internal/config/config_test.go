@@ -63,6 +63,33 @@ func TestNotifications(t *testing.T) {
 	}
 }
 
+func TestReceiverIntervals(t *testing.T) {
+	const header = "apiVersion: alertforge.io/v1alpha1\nkind: Configuration\nserver: {listen: ':9093'}\nnotifications:\n  policy_file: routes.yaml\n"
+	const live = header + "  mode: live\n  receivers_file: receivers.yaml\n  receiver_intervals: "
+	cfg, err := parse([]byte(live + "{ops.fast: 1ms, slow: '5s'}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := cfg.Notifications
+	if n.MinInterval != time.Second || n.ReceiverIntervals["ops.fast"] != time.Millisecond || n.ReceiverIntervals["slow"] != 5*time.Second {
+		t.Fatalf("unexpected intervals: %+v", n)
+	}
+	for _, bad := range []string{
+		"null", "[]", "1s", "{123: 1s}", "{' ': 1s}", "{ops: 1s, ops: 2s}",
+		"{ops: null}", "{ops: true}", "{ops: 1000000}", "{ops: [1s]}", "{ops: invalid}",
+		"{ops: 0s}", "{ops: 999us}", "{ops: 5001ms}",
+	} {
+		if _, err := parse([]byte(live + bad)); err == nil {
+			t.Errorf("accepted receiver_intervals: %s", bad)
+		}
+	}
+	for _, bad := range []string{"  receiver_intervals: {ops: 1s}", "  mode: test\n  receiver_intervals: {}"} {
+		if _, err := parse([]byte(header + bad)); err == nil {
+			t.Errorf("accepted outside live mode: %s", bad)
+		}
+	}
+}
+
 func TestParse(t *testing.T) {
 	const header = "apiVersion: alertforge.io/v1alpha1\nkind: Configuration\n"
 	const valid = header + "server:\n  listen: '[::1]:9093'\n"

@@ -127,7 +127,7 @@ func (s *Store) ObserveCompanion(ctx context.Context, cfg companion.Settings, b 
 			if item.Resolved {
 				o.Status, o.EndsAt, o.ValidUntil = alert.Resolved, item.EndsAt.UTC().Truncate(time.Millisecond), time.Time{}
 			}
-			if err := s.applyOne(ctx, q, Input{SourceID: cfg.SourceID, Labels: item.Labels, Observation: o}); err != nil {
+			if _, err := s.applyOne(ctx, q, Input{SourceID: cfg.SourceID, Labels: item.Labels, Observation: o}, nil); err != nil {
 				return err
 			}
 			r, err := latest(ctx, q, fp)

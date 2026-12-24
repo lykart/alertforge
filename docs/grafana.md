@@ -1,8 +1,33 @@
 # Grafana integration
 
-Grafana is optional. The demo provisions a Prometheus data source for
-operational metrics and Infinity for records from the AlertForge read API.
-Both work without direct access to either database or a custom plugin.
+Grafana is optional. The demo provisions Prometheus for operational metrics,
+Infinity for history and the built-in Alertmanager source for current alerts,
+groups, receivers and silences. None requires direct database access.
+
+## Built-in Alertmanager source
+
+Select **Alertmanager** with implementation **Prometheus** and the AlertForge
+public origin (no `/api/v2` suffix). Use a dedicated API reader, for example
+a custom `Authorization` header with a Bearer credential. Keep forwarding of
+Grafana-managed alerts disabled for a read-only connection. Select the
+source in Grafana Alerting. The demo UID is `alertforge-am`.
+
+The source reads current State. Configure a RoutingPolicy, even in shadow
+mode, to populate receiver groups. With no routing, direct alerts are still
+visible through `/api/v2/alerts`, but there are no selected groups.
+`/api/v2/status` reports the AlertForge version, receiver names and the
+unconditional default alert route. Without one, a display-only
+`alertforge-no-default` receiver satisfies Grafana's root route requirement.
+The projection does not translate conditional CEL routes or integrations.
+`cluster.status` refers to Alertmanager gossip, not PostgreSQL availability.
+
+The demo reader cannot mutate silences. If granting a Grafana service
+identity access to `auth.silences`, also restrict Grafana access to that
+data source. Audit attributes the request to the authenticated identity,
+not the client-supplied `createdBy` field.
+
+Run `task build` and `task test:grafana-am` for the [isolated browser and
+write test](../test/grafana-am/README.md).
 
 ## Local demo
 

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -21,19 +22,26 @@ import (
 
 const (
 	defaultMaxBufferBytes = 64 << 20
-	storageSchemaVersion  = 7
+	storageSchemaVersion  = 8
 )
 
 //go:embed migrations/*.sql
 var storageMigrations embed.FS
 
 func Open(ctx context.Context, c Config) (*Store, error) {
+	return openWriter(ctx, c, false)
+}
+
+func openWriter(ctx context.Context, c Config, gossip bool) (*Store, error) {
 	s, err := openStorage(c, false)
 	if err != nil {
 		return nil, err
 	}
 	if c.SQLitePath != "" {
 		err = migrateStorage(ctx, s.state)
+		if err == nil {
+			err = s.configureGossipIndex(ctx, gossip)
+		}
 	} else {
 		err = s.Ready(ctx)
 	}
@@ -164,6 +172,12 @@ func closeStorageDB(db *sql.DB) error {
 }
 
 func (s *Store) Ready(ctx context.Context) error {
+	if s.stateDir == "" {
+		var writable bool
+		if err := s.state.QueryRowContext(ctx, `SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off'`).Scan(&writable); err != nil || !writable {
+			return postgresStorageError(ctx, "PostgreSQL State requires a writable primary")
+		}
+	}
 	return checkSchema(ctx, s.state)
 }
 
@@ -214,7 +228,24 @@ func migrateStorage(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	dialect := goose.DialectSQLite3
+	const auditFile = "00008_admin_audit.sql"
+	ddl, err := fs.ReadFile(migrations, auditFile)
+	if err != nil {
+		return err
+	}
+	up, down, _ := strings.Cut(string(ddl), "-- +goose Down")
+	audit := goose.NewGoMigration(8, &goose.GoFunc{RunTx: func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, up); err != nil {
+			return err
+		}
+		return migrateAudit(ctx, tx)
+	}}, &goose.GoFunc{RunTx: func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, down)
+		return err
+	}})
 	options := []goose.ProviderOption{
+		goose.WithExcludeNames([]string{auditFile}),
+		goose.WithGoMigrations(audit),
 		goose.WithDisableGlobalRegistry(true),
 		goose.WithSlog(slog.New(slog.DiscardHandler)),
 	}

@@ -166,7 +166,10 @@ func TestSplitDelivery(t *testing.T) {
 		var m struct {
 			Version, Status, Receiver, GroupKey, Text string
 			GroupLabels                               map[string]string
-			Alerts                                    []struct{ Annotations map[string]string }
+			Alerts                                    []struct {
+				Annotations  map[string]string
+				GeneratorURL string
+			}
 		}
 		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
 			t.Error(err)
@@ -177,14 +180,15 @@ func TestSplitDelivery(t *testing.T) {
 			_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":2,"chat":{"id":1}}}`)
 			return
 		}
-		if m.Version != "4" || m.GroupKey == "" || m.GroupLabels["cluster"] != "west" || len(m.Alerts) != 1 || m.Alerts[0].Annotations["summary"] != "private-summary" {
+		if m.Version != "4" || m.GroupKey == "" || m.GroupLabels["cluster"] != "west" || len(m.Alerts) != 1 ||
+			m.Alerts[0].Annotations["summary"] != "private-summary" || m.Alerts[0].GeneratorURL != "https://metrics.example.org/graph" {
 			t.Error("invalid webhook snapshot")
 		}
 		messages <- m.Receiver + ":" + m.Status
 	}))
 	defer server.Close()
 	dir := t.TempDir()
-	fixtureFile(t, dir, "demo.tmpl", `{{ define "demo" }}{{ .Status }}:{{ .CommonLabels.alertname }}{{ end }}`)
+	fixtureFile(t, dir, "demo.tmpl", `{{ define "demo" }}{{ .Status }}:{{ .CommonLabels.alertname }} {{ (index .Alerts 0).GeneratorURL }}{{ end }}`)
 	path := fixtureFile(t, dir, "receivers.yaml", fmt.Sprintf(`route: {receiver: ops}
 templates: [demo.tmpl]
 receivers:
@@ -221,6 +225,7 @@ routes:
 	planner := routing.Planner{Policy: p, Mode: "live", Receivers: s}
 	must(db.ConfigureNotifications(ctx, planner, at))
 	a := storage.Input{SourceID: "demo", Labels: map[string]string{"alertname": "Lag", "cluster": "west"}, Observation: alert.Observation{Status: alert.Firing, StartsAt: at, ObservedAt: at, Annotations: map[string]string{"summary": "private-summary"}}}
+	a.Observation.GeneratorURL = "https://metrics.example.org/graph"
 	must(db.Apply(ctx, []storage.Input{a}))
 	must(db.Close())
 	db, err = storage.Open(ctx, cfg)
@@ -250,7 +255,7 @@ routes:
 			t.Fatalf("unexpected dispatch: %v", err)
 		}
 	}
-	drain("ops:firing", "firing:Lag")
+	drain("ops:firing", "firing:Lag https://metrics.example.org/graph")
 	at = at.Add(2 * time.Second)
 	must(db.AdvanceNotifications(ctx, at))
 	drain("lead:firing")
@@ -262,7 +267,7 @@ routes:
 	must(err)
 	data, err := json.Marshal(jobs)
 	must(err)
-	if len(jobs) != 5 || strings.Contains(string(data), "private-summary") || strings.Contains(string(data), s.Version()) {
+	if len(jobs) != 5 || strings.Contains(string(data), "private-summary") || strings.Contains(string(data), a.Observation.GeneratorURL) || strings.Contains(string(data), s.Version()) {
 		t.Fatal("unexpected public history")
 	}
 }

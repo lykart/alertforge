@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lykart/alertforge/internal/history"
@@ -18,6 +20,8 @@ import (
 )
 
 type Planner struct {
+	cache       *atomic.Pointer[cachedPlan]
+	Gossip      bool
 	Suppression *suppression.Policy
 	Policy      *Policy
 	Mode        string
@@ -26,6 +30,17 @@ type Planner struct {
 		Targets() map[string][]string
 		SendResolved(string, string) bool
 	}
+}
+
+type cachedPlan struct {
+	raw   string
+	state checkpoint
+}
+
+// Cached snapshots are usable only when the transaction read the exact same checkpoint.
+func (p Planner) WithCache() Planner {
+	p.cache = new(atomic.Pointer[cachedPlan])
+	return p
 }
 
 func (p Planner) Validate() error {
@@ -50,6 +65,15 @@ func (p Planner) Validate() error {
 }
 
 type checkpoint struct {
+	plannerState
+	SelectedGroups map[string]storage.SelectedGroup `json:",omitempty"`
+	Receivers      map[string][]string              `json:",omitempty"`
+}
+
+type plannerState struct {
+	AppendCount   int                 `json:",omitempty"`
+	FirstOpen     map[string]bool     `json:",omitempty"`
+	Unmuted       map[string]string   `json:",omitempty"`
 	Muted         map[string][]string `json:",omitempty"`
 	Version, Mode string
 	Destination   string                     `json:",omitempty"`
@@ -66,10 +90,25 @@ type groupState struct {
 }
 
 func (p Planner) Plan(ctx context.Context, previous string, at time.Time, alerts []storage.Entry, incidents []storage.Decision, silences []suppression.Silence) (string, time.Time, notification.Batch, error) {
+	return p.plan(ctx, previous, at, alerts, incidents, silences, 0)
+}
+
+// An empty snapshot requests a full evaluation from storage.
+func (p Planner) PlanAdditions(ctx context.Context, previous string, at time.Time, alerts []storage.Entry, total int) (string, time.Time, notification.Batch, error) {
+	return p.plan(ctx, previous, at, alerts, nil, nil, total)
+}
+
+func (p Planner) plan(ctx context.Context, previous string, at time.Time, alerts []storage.Entry, incidents []storage.Decision, silences []suppression.Silence, total int) (string, time.Time, notification.Batch, error) {
 	batch := notification.Batch{At: at}
 	var old checkpoint
+	var cached *cachedPlan
+	if p.cache != nil {
+		cached = p.cache.Load()
+	}
 	if previous != "" {
-		if err := json.Unmarshal([]byte(previous), &old); err != nil {
+		if cached != nil && previous == cached.raw {
+			old = cached.state
+		} else if err := json.Unmarshal([]byte(previous), &old); err != nil {
 			return "", time.Time{}, batch, err
 		}
 	}
@@ -86,7 +125,21 @@ func (p Planner) Plan(ctx context.Context, previous string, at time.Time, alerts
 	}
 	if old.Version != p.Policy.Version || old.Mode != p.Mode || old.Destination != destination {
 		batch.Reset = true
-		old = checkpoint{}
+		old.plannerState = plannerState{}
+		old.SelectedGroups = nil
+	}
+	// No inhibition is possible until the first matching source enters State.
+	if p.Suppression != nil && len(p.Suppression.Schedules) == 0 && len(silences) == 0 && len(incidents) == 0 {
+		dependent := false
+		for _, input := range inputs {
+			if input.Labels["alertforge_source"] != input.source || p.Suppression.CanInhibit(input.Labels) {
+				dependent = true
+				break
+			}
+		}
+		if !dependent {
+			p.Suppression = nil
+		}
 	}
 	effects, due, err := p.effects(ctx, at, inputs, incidents, silences)
 	batch.SuppressionDue = due
@@ -95,25 +148,109 @@ func (p Planner) Plan(ctx context.Context, previous string, at time.Time, alerts
 	}
 	e := newEngine(p.Policy, at, at, nil)
 	e.planning = true
-	for _, d := range incidents {
-		if err := e.applyIncident(ctx, at, d, nil); err != nil {
-			return "", time.Time{}, batch, err
-		}
-	}
-	for _, change := range history.Changes(alerts) {
-		if err := e.applyAlert(ctx, at, change); err != nil {
-			return "", time.Time{}, batch, err
-		}
-	}
-	e.filterGroups(at, effects)
+	e.shadow = p.Mode == "shadow"
 	routes := map[string]*Route{}
 	for n := range p.Policy.Routes {
 		r := &p.Policy.Routes[n]
 		routes[r.Name] = r
 	}
+	if total > 0 {
+		if old.AppendCount == 0 || old.AppendCount+len(alerts) != total || p.Suppression != nil || len(old.Unmuted) != 0 {
+			return "", time.Time{}, batch, nil
+		}
+		for id, state := range old.Groups {
+			if len(state.Current) == 0 {
+				continue
+			}
+			route := routes[state.Route]
+			if route == nil || route.Target != "alert" {
+				return "", time.Time{}, batch, nil
+			}
+			e.memberships += len(state.Current)
+			for key, sub := range state.Current {
+				if p.Mode == "live" {
+					item, ok := old.Inputs[key]
+					if !ok {
+						return "", time.Time{}, batch, nil
+					}
+					inputs[key] = item
+				}
+				e.membershipBytes += len(sub.Name) + len(sub.SourceID) + len(sub.ID)
+			}
+			g := &group{id: id, route: route, current: maps.Clone(state.Current), index: -1}
+			e.groups[id] = g
+			e.plan(g, at)
+		}
+	}
+	for _, d := range incidents {
+		if err := e.applyIncident(ctx, at, d, nil); err != nil {
+			return "", time.Time{}, batch, err
+		}
+	}
+	for i := range alerts {
+		row := &alerts[i]
+		change := history.Change{Sequence: row.Sequence, Kind: row.Kind, ObservedAt: row.ObservedAt, Alert: history.View(row.Record)}
+		if err := e.applyAlert(ctx, at, change); err != nil {
+			return "", time.Time{}, batch, err
+		}
+	}
+	// Delivery suppression must not erase API group membership.
+	selected := make(map[string][]string, max(total, len(alerts)))
+	groups := make(map[string]storage.SelectedGroup)
+	for _, g := range e.groups {
+		if g.route.Target == "alert" {
+			groups[g.id] = storage.SelectedGroup{
+				Receiver: g.route.Receiver, GroupBy: g.route.GroupBy, Members: slices.Sorted(maps.Keys(g.current)),
+			}
+		}
+		for id := range g.current {
+			selected[id] = append(selected[id], g.route.Receiver)
+		}
+	}
+	for id, names := range selected {
+		if len(names) > 1 {
+			slices.Sort(names)
+			selected[id] = slices.Compact(names)
+		}
+	}
+	if len(effects) != 0 {
+		e.filterGroups(at, effects)
+	}
+	// A new replica can first see a period long after its original delivery.
+	firstOpen := map[string]bool{}
+	if p.Gossip && p.Mode == "live" {
+		for id, g := range e.groups {
+			if g.route.Target != "alert" {
+				continue
+			}
+			if old.FirstOpen[id] || old.SelectedGroups[id].Receiver == "" {
+				firstOpen[id] = true
+			}
+		}
+	}
+	// Carry the silence identity across group_wait, including a late peer rejoin.
+	unmuted := map[string]string{}
+	if p.Gossip && p.Mode == "live" {
+		for id := range inputs {
+			if len(effects[id].Reasons) != 0 {
+				continue
+			}
+			if token := old.Unmuted[id]; token != "" {
+				unmuted[id] = token
+			}
+			for _, reason := range old.Muted[id] {
+				if strings.HasPrefix(reason, "silence:") && reason > unmuted[id] {
+					unmuted[id] = reason
+				}
+			}
+		}
+	}
 	invalidate := map[string]bool{}
 	for id, g := range e.groups {
-		if _, ok := old.Groups[id]; !ok {
+		if !e.shadow && len(g.current) > maxDeliverySubjects {
+			return "", time.Time{}, batch, ErrLimit
+		}
+		if _, ok := old.Groups[id]; !ok && p.Mode != "live" {
 			invalidate[g.id] = true
 		}
 	}
@@ -123,29 +260,42 @@ func (p Planner) Plan(ctx context.Context, previous string, at time.Time, alerts
 			return "", time.Time{}, batch, errors.New("invalid routing checkpoint")
 		}
 		g := e.groups[id]
+		for key, sub := range state.Current {
+			if g != nil && g.current[key] == sub {
+				continue
+			}
+			if p.Mode != "live" {
+				invalidate[id] = true
+				break
+			}
+			if batch.Prune == nil {
+				batch.Prune = make(map[string]map[string]bool)
+			}
+			if batch.Prune[id] == nil {
+				batch.Prune[id] = make(map[string]bool)
+			}
+			batch.Prune[id][key] = true
+		}
 		removed := false
-		for key := range state.Sent {
-			if len(effects[key].Reasons) > 0 {
+		if len(effects) != 0 {
+			for key := range state.Sent {
+				if len(effects[key].Reasons) == 0 {
+					continue
+				}
+				if !removed {
+					state.Sent = maps.Clone(state.Sent)
+				}
 				delete(state.Sent, key)
 				removed = true
 				invalidate[id] = true
 			}
 		}
 		if g == nil {
-			if len(state.Current) > 0 {
-				invalidate[id] = true
-			}
 			if state.Opened.IsZero() || len(state.Sent) == 0 {
 				continue
 			}
 			g = &group{id: id, route: r, current: map[string]Subject{}, index: -1}
 			e.groups[id] = g
-		}
-		for key, sub := range state.Current {
-			if g.current[key] != sub {
-				invalidate[id] = true
-				break
-			}
 		}
 		if len(state.Current) == 0 && len(g.current) > 0 {
 			invalidate[id] = true
@@ -157,6 +307,9 @@ func (p Planner) Plan(ctx context.Context, previous string, at time.Time, alerts
 	}
 	// A delayed tick coalesces missed repeats rather than replaying a backlog.
 	for e.queue.Len() > 0 && !e.queue[0].due.After(at) {
+		if !e.shadow && e.evidence > 0 && e.evidence+max(len(e.queue[0].current), len(e.queue[0].sent)) > maxDeliverySubjects {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return "", time.Time{}, batch, err
 		}
@@ -166,7 +319,7 @@ func (p Planner) Plan(ctx context.Context, previous string, at time.Time, alerts
 			return "", time.Time{}, batch, err
 		}
 	}
-	total := 0
+	jobBytes := 0
 	for _, d := range e.trace.Decisions {
 		if d.Action == "resolved" || d.Action == "update" {
 			invalidate[d.GroupID] = true
@@ -179,12 +332,23 @@ func (p Planner) Plan(ctx context.Context, previous string, at time.Time, alerts
 			job.Status = "pending"
 			job.DueAt = at
 		}
+		job.Subjects = make([]notification.Subject, 0, len(d.Subjects))
 		for _, sub := range d.Subjects {
 			job.Subjects = append(job.Subjects, notification.Subject(sub))
+			if d.Action == "open" && unmuted[sub.ID] > job.UnmutedBy {
+				job.UnmutedBy = unmuted[sub.ID]
+			}
 		}
 		ids := []string{""}
 		if p.Mode == "live" {
 			ids = p.Receivers.Targets()[d.Receiver]
+			if d.Action == "open" && firstOpen[d.GroupID] {
+				job.FirstOpen = true
+				delete(firstOpen, d.GroupID)
+			}
+			if g := e.groups[d.GroupID]; p.Gossip && g != nil {
+				job.RepeatInterval = g.route.RepeatInterval
+			}
 			job.Destination = destination
 			payload, err := encodePayload(d, routes[d.Route], inputs, old.Inputs)
 			if err != nil {
@@ -192,7 +356,35 @@ func (p Planner) Plan(ctx context.Context, previous string, at time.Time, alerts
 			}
 			job.Payload = payload
 		}
+		var mixed notification.Job
+		if p.Mode == "live" && d.Action == "update" && routes[d.Route].SendResolved {
+			closed := make(map[string]Subject)
+			for key, sub := range old.Groups[d.GroupID].Sent {
+				if _, active := e.groups[d.GroupID].current[key]; !active && len(effects[key].Reasons) == 0 {
+					closed[key] = sub
+				}
+			}
+			if len(closed) > 0 {
+				resolved := sortedSubjects(closed)
+				if err := e.account(resolved); err != nil {
+					return "", time.Time{}, batch, err
+				}
+				mixed = job
+				mixed.Subjects = slices.Clone(job.Subjects)
+				for _, sub := range resolved {
+					mixed.Subjects = append(mixed.Subjects, notification.Subject(sub))
+				}
+				mixed.Payload, err = encodeGroup(d, routes[d.Route], inputs, old.Inputs, resolved)
+				if err != nil {
+					return "", time.Time{}, batch, err
+				}
+			}
+		}
 		for _, id := range ids {
+			job := job
+			if mixed.Payload != nil && p.Receivers.SendResolved(d.Receiver, id) {
+				job = mixed
+			}
 			if p.Mode == "live" && d.Action == "resolved" && !p.Receivers.SendResolved(d.Receiver, id) {
 				continue
 			}
@@ -201,19 +393,29 @@ func (p Planner) Plan(ctx context.Context, previous string, at time.Time, alerts
 			if err != nil {
 				return "", time.Time{}, batch, err
 			}
-			total += len(data)
-			if total > 64<<20 || len(batch.Jobs) >= 10000 {
+			jobBytes += len(data)
+			if jobBytes > 64<<20 || len(batch.Jobs) >= 10000 {
 				return "", time.Time{}, batch, storage.ErrNotificationLimit
 			}
 			job.ID = fmt.Sprintf("%x", sha256.Sum256(data))
 			batch.Jobs = append(batch.Jobs, job)
 		}
 	}
-	batch.Invalidate = slices.Sorted(maps.Keys(invalidate))
-	next := checkpoint{Version: p.Policy.Version, Mode: p.Mode, Destination: destination, Groups: map[string]groupState{}}
+	if p.Mode != "live" {
+		batch.Invalidate = slices.Sorted(maps.Keys(invalidate))
+	}
+	next := checkpoint{
+		plannerState:   plannerState{Version: p.Policy.Version, Mode: p.Mode, Destination: destination, Groups: map[string]groupState{}},
+		SelectedGroups: groups, Receivers: selected,
+	}
 	if p.Mode == "live" {
 		next.Inputs = map[string]deliveryPayload{}
 	}
+	if p.Suppression == nil && len(incidents) == 0 && len(silences) == 0 {
+		next.AppendCount = max(total, len(alerts))
+	}
+	next.Unmuted = unmuted
+	next.FirstOpen = firstOpen
 	for id, effect := range effects {
 		if len(effect.Reasons) > 0 {
 			if next.Muted == nil {
@@ -224,6 +426,11 @@ func (p Planner) Plan(ctx context.Context, previous string, at time.Time, alerts
 	}
 	for id, g := range e.groups {
 		if p.Mode == "live" {
+			if next.AppendCount > 0 {
+				for key := range g.current {
+					next.Inputs[key] = inputs[key]
+				}
+			}
 			for key := range g.sent {
 				item, ok := inputs[key]
 				if !ok {
@@ -238,5 +445,9 @@ func (p Planner) Plan(ctx context.Context, previous string, at time.Time, alerts
 		}
 	}
 	raw, err := json.Marshal(next)
-	return string(raw), due, batch, err
+	snapshot := string(raw)
+	if p.cache != nil && err == nil && len(snapshot) <= 128<<20 {
+		p.cache.Store(&cachedPlan{raw: snapshot, state: next})
+	}
+	return snapshot, due, batch, err
 }

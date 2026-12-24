@@ -43,7 +43,7 @@ func TestOperationalEndpoints(t *testing.T) {
 			t.Error("readiness probe did not get a bounded context")
 		}
 		return readyErr
-	}}, auth.Policies{})
+	}}, auth.Policies{}, Adapters{})
 	check := func(method, path string, status int) string {
 		t.Helper()
 		w := httptest.NewRecorder()

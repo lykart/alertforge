@@ -25,12 +25,9 @@ archives:
       - CHANGELOG.md
       - CONTRIBUTING.md
       - docs/openapi.yaml
-      - docs/install.md
-      - docs/backup.md
-      - docs/performance.md
-      - docs/roadmap.md
-      - docs/alertmanager-compatibility.md
-      - docs/grafana.md
+      - docs/*.md
+      - deploy/helm/alertforge/*.yaml
+      - deploy/helm/alertforge/templates/*
       - deploy/monitoring/scrape.yaml
       - deploy/monitoring/grafana/dashboards/*.json
       - deploy/monitoring/grafana/provisioning/*/*.yaml

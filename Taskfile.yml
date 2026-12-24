@@ -179,6 +179,12 @@ tasks:
     cmds:
       - node test/ui/grafana.js
 
+  test:grafana-am:
+    desc: Exercise the built-in Grafana Alertmanager source in disposable Docker after task build
+    deps: [chromium]
+    cmds:
+      - node test/grafana-am/run.mjs
+
   test:ui:
     desc: Exercise the built binary in headless Chromium after task build
     deps: [chromium]
@@ -189,6 +195,36 @@ tasks:
     desc: Compare synthetic routes with v0.35.1 binaries in AM_BIN after task build
     cmds:
       - python3 test/compat/routes.py
+
+  test:api-v2:
+    desc: Compare HTTP behavior against Alertmanager v0.35.1 in AM_BIN after task build
+    cmds:
+      - python3 test/compatibility/api_v2.py
+
+  test:ha-delivery:
+    desc: Compare webhook failover with Alertmanager v0.35.1 in AM_BIN after task build
+    cmds:
+      - python3 test/compat/ha.py
+
+  test:contracts:
+    desc: Check API types and previous configuration fixtures after task build
+    cmds:
+      - python3 test/compat/contracts.py
+
+  test:package:
+    desc: Build and verify committed snapshot archives in an isolated checkout
+    cmds:
+      - python3 scripts/package.py --verify
+
+  test:upgrade:
+    desc: Rehearse clean install, upgrade and rollback on all storage layouts after task build
+    cmds:
+      - python3 test/upgrade/run.py
+
+  test:helm:
+    desc: Lint, render and verify the chart offline
+    cmds:
+      - sh test/helm/run.sh
 
   e2e:
     desc: Exercise real senders, restarts, storage pressure and history outages
@@ -207,6 +243,16 @@ tasks:
     cmds:
       - docker build -t alertforge:e2e .
       - python3 test/alertmanager/run.py gateway
+
+  test:gossip:
+    desc: Exercise three independent SQLite replicas and a webhook after task build
+    cmds:
+      - python3 -B test/compat/gossip.py
+
+  test:ha:
+    desc: Kill the elected worker during concurrent PostgreSQL ingestion after task build
+    cmds:
+      - python3 test/ha/run.py
 
   integration:
     desc: Run storage contracts with a disposable PostgreSQL instance

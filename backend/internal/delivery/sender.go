@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/prometheus/alertmanager/alert"
@@ -31,12 +32,14 @@ type thread struct {
 	group string
 }
 
-// Sender belongs to a single dispatcher. Some integrations mutate client state.
 type Sender struct {
-	version      string
-	integrations map[endpoint]*notify.Integration
-	targets      map[string][]string
-	threads      map[thread]*nflog.Store
+	receiverLabels map[string]map[string]string
+	version        string
+	integrations   map[endpoint]*notify.Integration
+	targets        map[string][]string
+	clientLocks    map[endpoint]chan struct{}
+	threadsMu      sync.Mutex
+	threads        map[thread]*nflog.Store
 }
 
 var errInvalid = errors.New("invalid receiver configuration or templates")
@@ -74,7 +77,10 @@ func load(path, externalURL string, opts ...commoncfg.HTTPClientOption) (s *Send
 	}
 	t.ExternalURL = u
 	s = &Sender{version: fmt.Sprintf("%x", sha256.Sum256(raw)), integrations: map[endpoint]*notify.Integration{}, targets: map[string][]string{}, threads: map[thread]*nflog.Store{}}
+	s.receiverLabels = make(map[string]map[string]string)
+	s.clientLocks = make(map[endpoint]chan struct{})
 	for _, rc := range cfg.Receivers {
+		s.receiverLabels[rc.Name] = rc.Labels
 		for _, c := range rc.TelegramConfigs {
 			if c.Timeout <= 0 || c.Timeout > 10*time.Second {
 				c.Timeout = 10 * time.Second
@@ -87,15 +93,21 @@ func load(path, externalURL string, opts ...commoncfg.HTTPClientOption) (s *Send
 		for i := range list {
 			it := &list[i]
 			id := fmt.Sprintf("%s/%d", it.Name(), it.Index())
-			s.integrations[endpoint{rc.Name, id}] = it
+			key := endpoint{rc.Name, id}
+			s.integrations[key] = it
+			// These notifiers update client credentials during Notify.
+			if it.Name() == "telegram" || it.Name() == "wechat" {
+				s.clientLocks[key] = make(chan struct{}, 1)
+			}
 			s.targets[rc.Name] = append(s.targets[rc.Name], id)
 		}
 	}
 	return s, nil
 }
 
-func (s *Sender) Version() string              { return s.version }
-func (s *Sender) Targets() map[string][]string { return s.targets }
+func (s *Sender) Version() string                              { return s.version }
+func (s *Sender) ReceiverLabels() map[string]map[string]string { return s.receiverLabels }
+func (s *Sender) Targets() map[string][]string                 { return s.targets }
 func (s *Sender) SendResolved(name, id string) bool {
 	it := s.integrations[endpoint{name, id}]
 	return it != nil && it.SendResolved()
@@ -141,7 +153,17 @@ func (s *Sender) Send(ctx context.Context, j notification.Job) (err error) {
 	ctx = notify.WithNow(ctx, j.CreatedAt)
 	ctx = notify.WithNotificationReason(ctx, reason)
 	k := thread{key, j.GroupID}
+	if lock := s.clientLocks[key]; lock != nil {
+		select {
+		case lock <- struct{}{}:
+			defer func() { <-lock }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if it.Name() == "slack" {
+		// The dispatcher serializes access to each group's store.
+		s.threadsMu.Lock()
 		if j.Action == "open" || s.threads[k] == nil {
 			if len(s.threads) >= 10000 {
 				clear(s.threads)
@@ -149,14 +171,17 @@ func (s *Sender) Send(ctx context.Context, j notification.Job) (err error) {
 			s.threads[k] = nflog.NewStore(nil)
 		}
 		ctx = notify.WithNflogStore(ctx, s.threads[k])
+		s.threadsMu.Unlock()
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	v := it.Notify(ctx, alerts...)
 	if v.Err() == nil {
-		if j.Action == "resolved" {
+		if it.Name() == "slack" && j.Action == "resolved" {
+			s.threadsMu.Lock()
 			delete(s.threads, k)
+			s.threadsMu.Unlock()
 		}
 		return nil
 	}

@@ -1,5 +1,8 @@
 # SQLite performance baseline
 
+For the newer comparison with Alertmanager v0.35.1, see the
+[standalone, restart and cluster benchmarks](../test/benchmarks/README.md).
+
 From the repository root, build the binary and run the benchmark with Python 3
 on macOS or Linux. The script uses only the Python standard library.
 

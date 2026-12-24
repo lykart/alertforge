@@ -8,6 +8,9 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   server: {
-    proxy: { '/api': process.env.ALERTFORGE_PROXY || 'http://127.0.0.1:9093' },
+    proxy: {
+      '/api': process.env.ALERTFORGE_PROXY || 'http://127.0.0.1:9093',
+      '/auth': process.env.ALERTFORGE_PROXY || 'http://127.0.0.1:9093',
+    },
   },
 })

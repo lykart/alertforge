@@ -1,5 +1,6 @@
 import createClient from 'openapi-fetch'
 import type { components, paths } from './generated/schema'
+import type { Translate } from './i18n'
 
 type Schemas = components['schemas']
 export type Alert = Schemas['Alert']
@@ -9,6 +10,16 @@ export type History = Schemas['History']
 
 let authorization = ''
 let session = new AbortController()
+export const access = { oidc: false, authenticated: false, audit: false }
+
+export async function loadAccess() {
+  const response = await fetch('/auth/session', { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+  if (!response.ok) return
+  const settings = await response.json()
+  access.oidc = settings.oidc === true
+  access.authenticated = settings.authenticated === true
+  access.audit = settings.audit === true
+}
 
 export function setAuthorization(value: string) {
   session.abort()
@@ -22,25 +33,38 @@ export const api = createClient<paths>({
   cache: 'no-store',
   fetch(request) {
     if (authorization) request.headers.set('Authorization', authorization)
-    return fetch(request, { signal: AbortSignal.any([request.signal, session.signal]) })
+    return fetch(request, { credentials: access.oidc ? 'same-origin' : 'omit', signal: AbortSignal.any([request.signal, session.signal]) })
   },
 })
+
+class APIError extends Error {
+  constructor(message: string, readonly russian: string) {
+    super(message)
+  }
+}
+
+export function errorText(error: Error, t: Translate) {
+  return error instanceof APIError ? t(error.message, error.russian) : error.message
+}
 
 export function unwrap<T>(result: { data?: T; response: Response }): T {
   const { data, response } = result
   if (response.ok && data !== undefined) return data
   switch (response.status) {
     case 400:
-      throw new Error('Invalid request (400). Check the filters and date range.')
+      throw new APIError('Invalid request (400). Check the filters and date range.', 'Некорректный запрос (400). Проверьте фильтры и диапазон дат.')
     case 401:
-      throw new Error('Unauthorized (401). Open Reader access to add or update your credentials.')
+      if (access.oidc) throw new APIError('Session expired. Reload to sign in.', 'Сессия истекла. Обновите страницу для входа.')
+      throw new APIError('Unauthorized (401). Open Reader access to add or update your credentials.', 'Требуется авторизация (401). Проверьте учётные данные в разделе «Доступ к API».')
+    case 403:
+      throw new APIError('Access denied (403). Check your assigned roles.', 'Доступ запрещён (403). Проверьте назначенные роли.')
     case 404:
-      throw new Error('Not found (404). The alert may be missing from history or the read API may be disabled.')
+      throw new APIError('Not found (404). The alert may be missing from history or the read API may be disabled.', 'Не найдено (404). Возможно, алерта нет в истории или API чтения отключён.')
     case 413:
-      throw new Error('Recording too large (413). Select a shorter interval or narrow the source and labels.')
+      throw new APIError('Recording too large (413). Select a shorter interval or narrow the source and labels.', 'Слишком большой объём данных (413). Сократите интервал или уточните источник и метки.')
     case 503:
-      throw new Error('Service unavailable (503). History may be offline or the server busy. Try again shortly.')
+      throw new APIError('Service unavailable (503). History may be offline or the server busy. Try again shortly.', 'Сервис недоступен (503). Возможно, хранилище истории отключено или сервер занят. Повторите попытку позже.')
     default:
-      throw new Error(`Unexpected API response (${response.status}). Try refreshing the page.`)
+      throw new APIError(`Unexpected API response (${response.status}). Try refreshing the page.`, `Неожиданный ответ API (${response.status}). Обновите страницу.`)
   }
 }

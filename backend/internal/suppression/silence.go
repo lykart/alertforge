@@ -15,16 +15,18 @@ type Matcher struct {
 }
 
 type Silence struct {
-	ID        string    `json:"id"`
-	Revision  int64     `json:"revision"`
-	Matchers  []Matcher `json:"matchers"`
-	StartsAt  time.Time `json:"startsAt"`
-	EndsAt    time.Time `json:"endsAt"`
-	Comment   string    `json:"comment"`
-	Actor     string    `json:"actor"`
-	UpdatedAt time.Time `json:"updatedAt"`
-	ExpiredAt time.Time `json:"expiredAt,omitzero"`
-	Status    string    `json:"status"`
+	ID          string            `json:"id"`
+	Revision    int64             `json:"revision"`
+	Matchers    []Matcher         `json:"matchers"`
+	StartsAt    time.Time         `json:"startsAt"`
+	EndsAt      time.Time         `json:"endsAt"`
+	Comment     string            `json:"comment"`
+	CreatedBy   *string           `json:"createdBy,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+	Actor       string            `json:"actor"`
+	UpdatedAt   time.Time         `json:"updatedAt"`
+	ExpiredAt   time.Time         `json:"expiredAt,omitzero"`
+	Status      string            `json:"status"`
 }
 
 func (s Silence) State(at time.Time) string {
@@ -86,7 +88,7 @@ func Validate(s Silence) error {
 	if s.StartsAt.IsZero() || !s.EndsAt.After(s.StartsAt) || !time.Unix(0, s.StartsAt.UnixNano()).Equal(s.StartsAt) || !time.Unix(0, s.EndsAt.UnixNano()).Equal(s.EndsAt) {
 		return errors.New("invalid silence interval")
 	}
-	if strings.TrimSpace(s.Comment) == "" || len(s.Comment) > 1024 || !utf8.ValidString(s.Comment) || strings.ContainsRune(s.Comment, 0) {
+	if (s.CreatedBy == nil && strings.TrimSpace(s.Comment) == "") || len(s.Comment) > 1024 || !utf8.ValidString(s.Comment) || strings.ContainsRune(s.Comment, 0) {
 		return errors.New("invalid silence comment")
 	}
 	ms, err := Compile(s.Matchers)

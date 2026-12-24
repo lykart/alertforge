@@ -3,11 +3,12 @@ info:
   title: AlertForge API
   version: 0.1.0
   description: |
-    Read access to alert occurrences, their timelines, known sources and system status.
+    Alert ingestion, history, simulation, administration and operational endpoints.
     The `auth.api` policy selects Basic authentication, Bearer authentication,
-    or anonymous access. If `auth.api` is omitted, the API inherits `auth.default`.
+    OIDC browser sessions or anonymous access. If `auth.api` is omitted, the API inherits `auth.default`.
     If neither is configured, read routes are disabled. Silence writes require
-    a separate explicit `auth.silences` policy and `X-AlertForge-Write: 1`.
+    a separate explicit `auth.silences` policy. Native v1 writes also require `X-AlertForge-Write: 1`.
+    Audit reads require an explicit `auth.audit` policy. A role mismatch returns 403.
 
     Alert history contains significant snapshots. Unchanged heartbeat updates
     can renew a lease and advance the revision in current state without
@@ -16,11 +17,327 @@ info:
 security:
   - basicAuth: []
   - bearerAuth: []
+  - browserSession: []
   - {}
 paths:
+  /healthz:
+    get:
+      operationId: health
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: Process is running}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+  /readyz:
+    get:
+      operationId: readiness
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: State is available and the process is accepting traffic}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: Shutting down or State unavailable}
+  /metrics:
+    get:
+      operationId: metrics
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200':
+          description: Per-instance Prometheus metrics
+          content:
+            text/plain:
+              schema: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: Too many simultaneous scrapes}
+  /api/v2/status:
+    get:
+      operationId: getAlertmanagerStatus
+      description: AlertForge build, process start and public receiver projection. Cluster refers to gossip only.
+      responses:
+        '200':
+          description: Server status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [uptime, versionInfo, config, cluster]
+                properties:
+                  uptime: {type: string, format: date-time}
+                  versionInfo: {type: object, additionalProperties: {type: string}}
+                  config:
+                    type: object
+                    required: [original]
+                    properties: {original: {type: string}}
+                  cluster:
+                    type: object
+                    required: [status, peers]
+                    properties:
+                      name: {type: string}
+                      status: {type: string, enum: [disabled, settling, ready]}
+                      peers:
+                        type: array
+                        items:
+                          type: object
+                          required: [name, address]
+                          properties:
+                            name: {type: string}
+                            address: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+  /api/v2/silences:
+    get:
+      operationId: listV2Silences
+      parameters:
+        - {in: query, name: filter, schema: {type: array, items: {type: string}}}
+        - {in: query, name: active, schema: {type: boolean, default: true}}
+        - {in: query, name: pending, schema: {type: boolean, default: true}}
+        - {in: query, name: expired, schema: {type: boolean, default: true}}
+      responses:
+        '200':
+          description: Local silences
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/V2Silence'}}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+    post:
+      operationId: saveV2Silence
+      description: Requires auth.silences. The authenticated principal determines the audit actor.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/V2SilenceInput'}
+      responses:
+        '200':
+          description: Silence saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [silenceID]
+                properties: {silenceID: {type: string}}
+        '400': {description: Invalid silence}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Forbidden write}
+        '404': {description: Unknown silence or disabled policy}
+        '409': {description: Concurrent change}
+  /api/v2/silence/{id}:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getV2Silence
+      responses:
+        '200':
+          description: Current silence
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/V2Silence'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '404': {description: Unknown silence or disabled policy}
+    delete:
+      operationId: expireV2Silence
+      description: Requires auth.silences. Expire the current revision and retain its audit history.
+      responses:
+        '200': {description: Silence expired}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Forbidden write}
+        '404': {description: Unknown silence or disabled policy}
+        '409': {description: Concurrent change}
+  /api/v2/alerts/groups:
+    get:
+      operationId: listActiveGroups
+      parameters:
+        - {in: query, name: filter, schema: {type: array, items: {type: string}}}
+        - {in: query, name: receiver_matchers, schema: {type: array, items: {type: string}}}
+        - {in: query, name: receiver, schema: {type: string}}
+        - {in: query, name: active, schema: {type: boolean, default: true}}
+        - {in: query, name: inhibited, schema: {type: boolean, default: true}}
+        - {in: query, name: silenced, schema: {type: boolean, default: true}}
+        - {in: query, name: muted, schema: {type: boolean, default: true}}
+      responses:
+        '200':
+          description: Alert groups selected by the routing policy
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [labels, receiver, alerts]
+                  properties:
+                    labels: {type: object, additionalProperties: {type: string}}
+                    receiver: {$ref: '#/components/schemas/Receiver'}
+                    alerts: {type: array, items: {$ref: '#/components/schemas/ActiveAlert'}}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: State unavailable or snapshot capacity exceeded}
+  /api/v2/receivers:
+    get:
+      operationId: listReceivers
+      description: Receiver names and public labels, without integration settings.
+      parameters:
+        - {in: query, name: receiver_matchers, schema: {type: array, items: {type: string}}}
+      responses:
+        '200':
+          description: Matching receivers
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Receiver'}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+  /api/v2/alerts:
+    get:
+      operationId: listActiveAlerts
+      description: Direct active State observations sorted by Alertmanager label fingerprint.
+      parameters:
+        - {in: query, name: filter, schema: {type: array, items: {type: string}}}
+        - {in: query, name: receiver_matchers, schema: {type: array, items: {type: string}}}
+        - {in: query, name: receiver, schema: {type: string}}
+        - {in: query, name: active, schema: {type: boolean, default: true}}
+        - {in: query, name: inhibited, schema: {type: boolean, default: true}}
+        - {in: query, name: silenced, schema: {type: boolean, default: true}}
+        - {in: query, name: unprocessed, schema: {type: boolean, default: true}}
+      responses:
+        '200':
+          description: Matching active and suppressed alerts
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/ActiveAlert'}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: State unavailable or snapshot capacity exceeded}
+    post:
+      operationId: ingestAlerts
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      description: |
+        Requires auth.ingest. Atomic nonempty batch by default, at most 2 MiB.
+        With server.alertmanager_ingest, an empty array succeeds and valid
+        siblings may commit on a 400 validation error. Structural errors reject
+        the entire batch. Source is assigned by policy. Use stable starts for retries.
+        Omitted or zero timestamps use the server's lifecycle inference.
+        Safe generator links are available on active reads.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 0
+              maxItems: 1000
+              items:
+                type: object
+                additionalProperties: false
+                required: [labels]
+                properties:
+                  labels:
+                    type: object
+                    minProperties: 1
+                    maxProperties: 128
+                    propertyNames: {minLength: 1}
+                    additionalProperties: {type: string}
+                  annotations:
+                    type: object
+                    maxProperties: 128
+                    propertyNames: {minLength: 1}
+                    additionalProperties: {type: string}
+                  startsAt: {type: string, format: date-time}
+                  endsAt: {type: string, format: date-time}
+                  generatorURL: {type: string}
+      responses:
+        '200': {description: Accepted in Alertmanager ingestion mode}
+        '204': {description: State transaction committed}
+        '400': {description: Invalid batch}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '413': {description: Body or field limits exceeded}
+        '415': {description: Unsupported content type or encoding}
+        '503': {description: Storage or ingestion capacity unavailable}
+  /auth/session:
+    get:
+      operationId: sessionInfo
+      security: []
+      responses:
+        '200':
+          description: Console authentication mode and audit availability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [oidc, authenticated, audit]
+                properties:
+                  oidc: {type: boolean}
+                  authenticated: {type: boolean}
+                  audit: {type: boolean}
+  /auth/login:
+    get:
+      operationId: beginLogin
+      security: []
+      responses:
+        '302': {description: Redirect to the configured OpenID provider}
+  /auth/callback:
+    get:
+      operationId: completeLogin
+      security: []
+      responses:
+        '302': {description: Verified session established}
+        '400': {description: Invalid or expired login}
+  /auth/logout:
+    post:
+      operationId: endSession
+      security: [{browserSession: []}]
+      parameters:
+        - {in: header, name: X-AlertForge-Write, required: true, schema: {type: string, const: '1'}}
+      responses:
+        '204': {description: Local session cleared}
+        '403': {description: Forbidden write}
+  /api/v1/audit:
+    get:
+      operationId: listAudit
+      description: Requires an explicit auth.audit policy; newest first.
+      parameters:
+        - {in: query, name: before, schema: {type: integer, minimum: 1}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Committed administrative changes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  next: {type: integer}
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [sequence, at, actor, action, resource, revision]
+                      properties:
+                        sequence: {type: integer}
+                        at: {type: string, format: date-time}
+                        actor: {type: string}
+                        action: {type: string, enum: [silence.create, silence.update, silence.expire]}
+                        resource: {type: string}
+                        revision: {type: integer}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: Audit unavailable}
   /api/v1/events:
     post:
       operationId: ingestEvents
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
       description: Atomic event batch on the ingestion listener. Source comes from auth.ingest.
       requestBody:
         required: true
@@ -106,6 +423,7 @@ paths:
   /api/v2/alertmanager/webhook:
     post:
       operationId: companionWebhook
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
       description: Alertmanager v4 grouped notifications on the ingestion listener. Requires companion.webhook and auth.ingest.
       requestBody:
         required: true
@@ -672,6 +990,10 @@ components:
             properties:
               document: {type: string}
   securitySchemes:
+    browserSession:
+      type: apiKey
+      in: cookie
+      name: __Host-alertforge-session
     basicAuth:
       type: http
       scheme: basic
@@ -781,6 +1103,66 @@ components:
           schema:
             type: string
   schemas:
+    ActiveAlert:
+      type: object
+      required: [labels, annotations, startsAt, endsAt, updatedAt, fingerprint, receivers, status]
+      properties:
+        labels: {type: object, additionalProperties: {type: string}}
+        annotations: {type: object, additionalProperties: {type: string}}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        generatorURL: {type: string}
+        fingerprint: {type: string}
+        receivers: {type: array, items: {$ref: '#/components/schemas/Receiver'}}
+        status:
+          type: object
+          required: [state, silencedBy, inhibitedBy, mutedBy]
+          properties:
+            state: {type: string, enum: [active, suppressed]}
+            silencedBy: {type: array, items: {type: string}}
+            inhibitedBy: {type: array, items: {type: string}}
+            mutedBy: {type: array, items: {type: string}}
+    V2SilenceInput:
+      type: object
+      required: [matchers, startsAt, endsAt, createdBy, comment]
+      properties:
+        id: {type: string}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time}
+        createdBy: {type: string}
+        comment: {type: string}
+        annotations: {type: object, additionalProperties: {type: string}}
+        matchers:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items:
+            type: object
+            required: [name, value, isRegex]
+            properties:
+              name: {type: string}
+              value: {type: string}
+              isRegex: {type: boolean}
+              isEqual: {type: boolean, default: true}
+    V2Silence:
+      allOf:
+        - {$ref: '#/components/schemas/V2SilenceInput'}
+        - type: object
+          required: [id, updatedAt, status]
+          properties:
+            updatedAt: {type: string, format: date-time}
+            status:
+              type: object
+              required: [state]
+              properties:
+                state: {type: string, enum: [active, pending, expired]}
+    Receiver:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
     EventReport:
       type: object
       required: [data, daily, sources, dailyTruncated, sourcesTruncated, staleAfterSeconds, history]

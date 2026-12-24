@@ -23,9 +23,22 @@ const (
 )
 
 var ErrTooLarge = errors.New("alert payload exceeds limits")
+var errLabels = errors.New("at least one label pair required")
+var errPeriod = errors.New("start time must be before end time")
+var errFuture = errors.New("start time must not be in the future")
 
 // Decode validates a complete POST /api/v2/alerts batch before storage.
 func Decode(data []byte, sourceID string, observedAt time.Time) ([]storage.Input, error) {
+	return decode(data, sourceID, observedAt, false)
+}
+
+// DecodeAlertmanager may return valid observations alongside per-alert validation errors.
+// Structural errors always discard the entire request.
+func DecodeAlertmanager(data []byte, sourceID string, observedAt time.Time) ([]storage.Input, error) {
+	return decode(data, sourceID, observedAt, true)
+}
+
+func decode(data []byte, sourceID string, observedAt time.Time, compatible bool) ([]storage.Input, error) {
 	if sourceID == "" || !utf8.ValidString(sourceID) || strings.ContainsRune(sourceID, 0) {
 		return nil, errors.New("invalid source ID")
 	}
@@ -41,26 +54,36 @@ func Decode(data []byte, sourceID string, observedAt time.Time) ([]storage.Input
 		return nil, err
 	}
 	var batch []storage.Input
-	for d.More() {
-		if len(batch) == maxAlerts {
+	var rejected []error
+	for i := 0; d.More(); i++ {
+		if i == maxAlerts {
 			return nil, ErrTooLarge
 		}
-		in, err := readAlert(d, sourceID, observedAt)
+		in, err := readAlert(d, sourceID, observedAt, compatible)
 		if err != nil {
-			return nil, fmt.Errorf("alert %d: %w", len(batch), err)
+			if compatible && (err == errLabels || err == errPeriod || err == errFuture) {
+				rejected = append(rejected, err)
+				continue
+			}
+			return nil, fmt.Errorf("alert %d: %w", i, err)
 		}
 		batch = append(batch, in)
 	}
 	if err := expect(d, ']'); err != nil {
 		return nil, err
 	}
-	if _, err := d.Token(); err != io.EOF || len(batch) == 0 {
+	if _, err := d.Token(); err != io.EOF || !compatible && len(batch) == 0 {
 		return nil, errors.New("expected a single nonempty array")
+	}
+	if len(rejected) > 0 {
+		return batch, &ValidationError{errors.Join(rejected...)}
 	}
 	return batch, nil
 }
 
-func readAlert(d *json.Decoder, sourceID string, now time.Time) (storage.Input, error) {
+type ValidationError struct{ error }
+
+func readAlert(d *json.Decoder, sourceID string, now time.Time, compatible bool) (storage.Input, error) {
 	in := storage.Input{SourceID: sourceID}
 	o := &in.Observation
 	o.ObservedAt = now
@@ -89,7 +112,7 @@ func readAlert(d *json.Decoder, sourceID string, now time.Time) (storage.Input, 
 		case "endsAt":
 			end, err = readTime(d)
 		case "generatorURL":
-			_, err = readString(d, maxValueBytes)
+			o.GeneratorURL, err = readGeneratorURL(d)
 		default:
 			return storage.Input{}, errors.New("unknown alert field")
 		}
@@ -100,11 +123,21 @@ func readAlert(d *json.Decoder, sourceID string, now time.Time) (storage.Input, 
 	if err := expect(d, '}'); err != nil {
 		return storage.Input{}, err
 	}
-	if len(in.Labels) == 0 {
-		return storage.Input{}, errors.New("labels must not be empty")
+	if compatible {
+		for key, value := range in.Labels {
+			if value == "" {
+				delete(in.Labels, key)
+			}
+		}
 	}
-	if o.StartsAt.After(now) || (!end.IsZero() && end.Before(o.StartsAt)) {
-		return storage.Input{}, errors.New("invalid alert period")
+	if len(in.Labels) == 0 {
+		return storage.Input{}, errLabels
+	}
+	if !end.IsZero() && end.Before(o.StartsAt) {
+		return storage.Input{}, errPeriod
+	}
+	if o.StartsAt.After(now) {
+		return storage.Input{}, errFuture
 	}
 	switch {
 	case end.IsZero():
@@ -117,6 +150,14 @@ func readAlert(d *json.Decoder, sourceID string, now time.Time) (storage.Input, 
 		o.Status, o.EndsAt = alert.Resolved, end
 	}
 	return in, nil
+}
+
+func readGeneratorURL(d *json.Decoder) (string, error) {
+	raw, err := readString(d, maxValueBytes)
+	if err != nil || raw == "" {
+		return "", err
+	}
+	return alert.GeneratorLink(raw), nil
 }
 
 func readMap(d *json.Decoder) (map[string]string, error) {

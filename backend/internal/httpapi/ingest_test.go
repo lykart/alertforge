@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -52,7 +53,7 @@ func TestIngestSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	h := handler(ctx, "test", s, auth.Policies{Ingest: testSources(t)})
+	h := handler(ctx, "test", s, auth.Policies{Ingest: testSources(t)}, Adapters{})
 	const body = `[{"labels":{"alertname":"HighLoad","source":"west"}},
 		{"labels":{"alertname":"Recovered"},"startsAt":"2020-01-01T10:00:00Z","endsAt":"2020-01-01T10:01:00Z"}]`
 	for _, source := range []string{"east", "east", "west"} {
@@ -87,6 +88,33 @@ func TestIngestSQLite(t *testing.T) {
 	}
 }
 
+func TestAlertmanagerIngest(t *testing.T) {
+	var accepted []storage.Input
+	store := testStore{apply: func(_ context.Context, batch []storage.Input) error {
+		accepted = append(accepted, batch...)
+		return nil
+	}}
+	h := newIngest(store, testSources(t), prometheus.NewRegistry(), true)
+	const valid = `{"labels":{"job":"api","empty":""}}`
+	for _, tc := range []struct {
+		body          string
+		status, count int
+	}{
+		{`[]`, 200, 0},
+		{`[` + valid + `,`, 400, 0},
+		{`[` + valid + `,{"labels":123}]`, 400, 0},
+		{`[` + valid + `,{"labels":{}}]`, 400, 1},
+		{`[{"labels":{"empty":""}}]`, 400, 0},
+		{`[` + valid + `]`, 200, 1},
+	} {
+		accepted = nil
+		w := post(h, "east", tc.body)
+		if w.Code != tc.status || len(accepted) != tc.count || len(accepted) > 0 && len(accepted[0].Labels) != 1 {
+			t.Fatalf("body %s: %d %v", tc.body, w.Code, accepted)
+		}
+	}
+}
+
 func TestIngestFailures(t *testing.T) {
 	calls := 0
 	store := testStore{apply: func(ctx context.Context, batch []storage.Input) error {
@@ -96,7 +124,7 @@ func TestIngestFailures(t *testing.T) {
 		}
 		return errors.New("private database details")
 	}}
-	h := newIngest(store, testSources(t), prometheus.NewRegistry())
+	h := newIngest(store, testSources(t), prometheus.NewRegistry(), false)
 	const valid = `[{"labels":{"alertname":"HighLoad"}}]`
 	for _, tt := range []struct {
 		source, body string
@@ -119,38 +147,80 @@ func TestIngestFailures(t *testing.T) {
 }
 
 func TestIngestBackpressure(t *testing.T) {
-	entered := make(chan struct{}, maxInFlight)
-	release := make(chan struct{})
-	store := testStore{apply: func(ctx context.Context, batch []storage.Input) error {
-		entered <- struct{}{}
-		select {
-		case <-release:
+	policy := testSources(t)
+	synctest.Test(t, func(t *testing.T) {
+		const body = `[{"labels":{"alertname":"Load"}}]`
+		entered := make(chan struct{}, 101)
+		release := make(chan struct{})
+		store := testStore{apply: func(context.Context, []storage.Input) error {
+			entered <- struct{}{}
+			<-release
 			return nil
-		case <-ctx.Done():
-			return ctx.Err()
+		}}
+		h := newIngest(store, policy, prometheus.NewRegistry(), false)
+		results := make(chan int, 100)
+		send := func() { results <- post(h, "east", body).Code }
+		for range maxInFlight {
+			go send()
 		}
-	}}
-	h := newIngest(store, testSources(t), prometheus.NewRegistry())
-	send := func() int { return post(h, "east", `[{"labels":{"alertname":"Load"}}]`).Code }
-	results := make(chan int, maxInFlight)
-	for range maxInFlight {
-		go func() { results <- send() }()
-	}
-	for range maxInFlight {
-		select {
-		case <-entered:
-		case <-time.After(2 * time.Second):
-			close(release)
-			t.Fatal("requests did not reach the store")
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		unread := strings.NewReader(body)
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/alerts", unread)
+		r.Header.Set("Authorization", "Bearer east"+strings.Repeat("x", 32))
+		w := httptest.NewRecorder()
+		go h.ServeHTTP(w, r)
+		for range 100 - maxInFlight - 1 {
+			go send()
 		}
-	}
-	if code := send(); code != http.StatusServiceUnavailable {
-		t.Errorf("overloaded: %d", code)
-	}
-	close(release)
-	for range maxInFlight {
-		if code := <-results; code != http.StatusNoContent {
-			t.Errorf("accepted: %d", code)
+		synctest.Wait()
+		if len(entered) != maxInFlight || len(results) != 0 || unread.Len() != len(body) {
+			t.Errorf("active=%d responses=%d unread=%d", len(entered), len(results), unread.Len())
 		}
-	}
+		start := time.Now()
+		if code := post(h, "east", body).Code; code != 503 || time.Since(start) != 0 {
+			t.Errorf("overflow: %d after %v", code, time.Since(start))
+		}
+		cancel()
+		synctest.Wait()
+		if w.Code != 503 || unread.Len() != len(body) {
+			t.Errorf("canceled: %d unread=%d", w.Code, unread.Len())
+		}
+		go send()
+		synctest.Wait()
+		if len(results) != 0 {
+			t.Error("response before commit")
+		}
+		close(release)
+		for range 100 {
+			if code := <-results; code != http.StatusNoContent {
+				t.Errorf("accepted: %d", code)
+			}
+		}
+		if len(entered) != 100 {
+			t.Errorf("storage calls: %d", len(entered))
+		}
+	})
+}
+
+func TestIngestQueueTimeout(t *testing.T) {
+	policy := testSources(t)
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		store := testStore{apply: func(context.Context, []storage.Input) error {
+			<-release
+			return nil
+		}}
+		h := newIngest(store, policy, prometheus.NewRegistry(), false)
+		for range maxInFlight {
+			go post(h, "east", `[{"labels":{"alertname":"Load"}}]`)
+		}
+		synctest.Wait()
+		start := time.Now()
+		w := post(h, "east", `[]`)
+		close(release)
+		if w.Code != 503 || time.Since(start) != queueTimeout {
+			t.Errorf("queue timeout: %d after %v", w.Code, time.Since(start))
+		}
+	})
 }

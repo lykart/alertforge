@@ -46,7 +46,7 @@ func protect(policy *auth.Policy, next http.Handler) http.Handler {
 	})
 }
 
-func handler(ctx context.Context, version string, store backend, policies auth.Policies) http.Handler {
+func handler(ctx context.Context, version string, store backend, policies auth.Policies, adapters Adapters) http.Handler {
 	registry := prometheus.NewRegistry()
 	build := prometheus.NewGauge(prometheus.GaugeOpts{
 		Name:        "alertforge_build_info",
@@ -55,10 +55,18 @@ func handler(ctx context.Context, version string, store backend, policies auth.P
 	})
 	build.Set(1)
 	registry.MustRegister(build, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}), store.Collector())
+	if c := adapters.Cluster; c != nil {
+		registry.MustRegister(
+			prometheus.NewCounterFunc(prometheus.CounterOpts{Name: "alertforge_gossip_pages_applied_total", Help: "Successfully applied incremental state pages."}, func() float64 { return float64(c.Pages()) }),
+			prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "alertforge_gossip_members", Help: "Locally visible live gossip members including this node."}, func() float64 { return float64(len(c.Addresses())) }),
+			prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "alertforge_gossip_last_merge_timestamp_seconds", Help: "Unix time of the last successful remote snapshot merge."}, func() float64 { return float64(c.LastMerge()) }),
+			prometheus.NewCounterFunc(prometheus.CounterOpts{Name: "alertforge_gossip_state_errors_total", Help: "Failed local snapshot or remote merge operations."}, func() float64 { return float64(c.Failures()) }),
+		)
+	}
 
 	mux := http.NewServeMux()
 	if policies.Ingest != nil {
-		mux.Handle("POST /api/v2/alerts", newIngest(store, policies.Ingest, registry))
+		mux.Handle("POST /api/v2/alerts", newIngest(store, policies.Ingest, registry, adapters.AlertmanagerIngest))
 	}
 	mux.Handle("GET /metrics", protect(policies.Metrics, promhttp.HandlerFor(registry, promhttp.HandlerOpts{MaxRequestsInFlight: 4})))
 	mux.Handle("GET /healthz", protect(policies.Probes, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -101,11 +109,20 @@ func Serve(ctx context.Context, address, internal, version string, store serverS
 	if err != nil {
 		return err
 	}
-	services, public := adapters.routes(handler(ctx, version, store, policies), publicHandler(store, policies, version), policies)
+	services, public := adapters.routes(handler(ctx, version, store, policies, adapters), publicHandler(store, policies, version), policies)
 	writes, reads := http.NewServeMux(), http.NewServeMux()
 	writes.Handle("/", services)
 	reads.Handle("/", public)
 	registerEvents(writes, reads, store, policies, adapters.EventStaleAfter)
+	if policies.API != nil {
+		reads.Handle("GET /api/v2/status", protect(policies.API, v2Status(version, adapters)))
+	}
+	if s, ok := store.(silenceStore); ok {
+		registerV2Silences(reads, s, policies)
+	}
+	if active, ok := store.(activeStore); ok && policies.API != nil {
+		registerActive(reads, active, policies.API, adapters.ReceiverLabels)
+	}
 	listeners := []net.Listener{listener}
 	if internal != "" {
 		second, err := net.Listen("tcp", internal)
@@ -121,6 +138,13 @@ func serveListeners(ctx context.Context, version string, services, public http.H
 	if len(listeners) == 1 {
 		mux := http.NewServeMux()
 		mux.Handle("POST /api/v1/events", services)
+		mux.Handle("GET /api/v2/alerts", public)
+		mux.Handle("GET /api/v2/alerts/groups", public)
+		mux.Handle("GET /api/v2/status", public)
+		mux.Handle("/api/v2/silences", public)
+		mux.Handle("/api/v2/silence/", public)
+		mux.Handle("GET /api/v2/receivers", public)
+		mux.Handle("/auth/", public)
 		mux.Handle("/api/v1/", public)
 		mux.Handle("/ui/", public)
 		mux.Handle("/", services)

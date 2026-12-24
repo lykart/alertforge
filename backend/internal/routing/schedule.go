@@ -14,6 +14,11 @@ import (
 
 var ErrLimit = errors.New("routing trace exceeds decision or evidence limits")
 
+const (
+	maxDeliverySubjects = 50_000
+	maxPlanMemberships  = 250_000
+)
+
 type Trace struct {
 	From      time.Time  `json:"from"`
 	To        time.Time  `json:"to"`
@@ -91,25 +96,38 @@ func (q *timers) Pop() any {
 }
 
 type schedule struct {
-	planning        bool
-	trace           Trace
-	groups          map[string]*group
-	queue           timers
-	evidence, bytes int
+	planning                     bool
+	shadow                       bool
+	memberships, membershipBytes int
+	trace                        Trace
+	groups                       map[string]*group
+	queue                        timers
+	evidence, bytes              int
 }
 
 func (s *schedule) emit(d Decision) error {
 	if s.planning && (d.Action == "selected" || d.Action == "suppressed") {
 		return nil
 	}
-	s.evidence += len(d.Subjects)
-	for _, a := range d.Subjects {
-		s.bytes += len(a.Name) + len(a.SourceID) + len(a.ID)
-	}
-	if len(s.trace.Decisions) >= 20_000 || s.evidence > 50_000 || s.bytes > 8<<20 {
-		return ErrLimit
+	if err := s.account(d.Subjects); err != nil {
+		return err
 	}
 	s.trace.Decisions = append(s.trace.Decisions, d)
+	return nil
+}
+
+func (s *schedule) account(subjects []Subject) error {
+	s.evidence += len(subjects)
+	for _, a := range subjects {
+		s.bytes += len(a.Name) + len(a.SourceID) + len(a.ID)
+	}
+	maxEvidence, maxBytes := maxDeliverySubjects, 8<<20
+	if s.shadow {
+		maxEvidence, maxBytes = maxPlanMemberships, 32<<20
+	}
+	if len(s.trace.Decisions) >= 20_000 || s.evidence > maxEvidence || s.bytes > maxBytes {
+		return ErrLimit
+	}
 	return nil
 }
 
@@ -145,7 +163,10 @@ func (s *schedule) plan(g *group, now time.Time) {
 }
 
 func sortedSubjects(m map[string]Subject) []Subject {
-	items := slices.Collect(maps.Values(m))
+	items := make([]Subject, 0, len(m))
+	for _, sub := range m {
+		items = append(items, sub)
+	}
 	slices.SortFunc(items, func(a, b Subject) int { return cmp.Compare(a.ID, b.ID) })
 	return items
 }
@@ -193,7 +214,10 @@ func (s *schedule) fire(g *group) error {
 		default:
 			d.Action, d.Reason = "repeat", "Repeat interval elapsed"
 		}
-		g.last, g.sent = at, maps.Clone(g.current)
+		g.last, g.sent = at, g.current
+		if !s.planning {
+			g.sent = maps.Clone(g.current)
+		}
 		g.refresh = false
 		g.changed = false
 		if err := s.emit(d); err != nil {

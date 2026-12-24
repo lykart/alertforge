@@ -4,7 +4,7 @@ The example version identifies an unpublished local build. The original
 Stage 7 archive predates the UI. For current source builds, add
 `ui: {type: none}` under `auth` in the loopback trial below to enable `/ui/`.
 
-Use one instance with a persistent writable data directory. No external
+For SQLite or hybrid storage use one instance with a persistent writable data directory. No external
 database, receiver or notification credentials are required for SQLite.
 Supported archives: Linux amd64, Linux arm64 and macOS arm64.
 
@@ -96,8 +96,9 @@ UID and the data directory must be writable by it.
 
 ## Storage, upgrades and rollback
 
-Current source builds require schema 7 for discrete events even
-when no events are submitted. Back up incident, routing and suppression policies
+Current source builds require schema 8 for administrative audit even
+when audit reads are disabled. See [access](access.md) and
+[offline transfer](transfer.md). Back up incident, routing and suppression policies
 alongside the server configuration.
 
 SQLite migrates on `serve`. For PostgreSQL 17+ see the [shared](../configs/postgres.yaml)
@@ -120,6 +121,7 @@ together. `migrate` changes schemas; it does not transfer data between engines.
    Never assume an older binary can read a newer schema. Changes since the
    recovery point require separate reconciliation.
 
-The [OpenAPI contract](openapi.yaml) describes reads. This release has
-no HA coordination, OIDC or data transfer CLI. For [live delivery](notifications.md),
+The [OpenAPI contract](openapi.yaml) describes the API. See
+[PostgreSQL HA](ha.md), [OIDC and roles](access.md) and [offline transfer](transfer.md).
+For [live delivery](notifications.md),
 mount the receiver configuration, templates and referenced files read-only.

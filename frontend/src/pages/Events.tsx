@@ -4,6 +4,8 @@ import { ChevronDown } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { api, unwrap } from '../api'
 import type { components } from '../generated/schema'
+import { useLanguage, useT } from '../i18n'
+import { useZoneLabel } from '../time'
 import { button, Feedback, Heading, HistoryNotice, panel, Timestamp } from './shared'
 
 type Report = components['schemas']['EventReport']
@@ -11,11 +13,15 @@ const day = 86_400_000
 const field = 'mt-1 block min-h-9 w-full min-w-0 rounded-md border border-input bg-card px-2 py-1.5 text-sm text-foreground'
 const hint = 'text-xs text-muted-foreground'
 const disclosure = 'cursor-pointer px-3 py-2 text-sm font-semibold hover:text-primary'
-const format = new Intl.NumberFormat('en', { maximumSignificantDigits: 16 })
+const formats = {
+  en: new Intl.NumberFormat('en', { maximumSignificantDigits: 16 }),
+  ru: new Intl.NumberFormat('ru', { maximumSignificantDigits: 16 }),
+}
 
 function Filters({ filters }: { filters: Record<string, string> }) {
+  const t = useT()
   const [, setParams] = useSearchParams()
-  const [error, setError] = useState('')
+  const [invalidRange, setInvalidRange] = useState(false)
 
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -25,62 +31,75 @@ function Filters({ filters }: { filters: Record<string, string> }) {
     }
     const days = (Date.parse(params.get('to')!) - Date.parse(params.get('from')!)) / day
     if (!(days > 0 && days <= 90)) {
-      setError('Choose a range of 1 to 90 UTC days. The end date is excluded.')
+      setInvalidRange(true)
       return
     }
-    setError('')
+    setInvalidRange(false)
     setParams(params)
   }
 
   return (
-    <form aria-label="Event filters" className={`${panel} @container p-3`} onSubmit={apply}
-      onReset={() => { setError(''); setParams({}) }}>
+    <form aria-label={t('Event filters', 'Фильтры событий')} className={`${panel} @container p-3`} onSubmit={apply}
+      onReset={() => { setInvalidRange(false); setParams({}) }}>
       <div className="grid items-end gap-2 text-xs font-medium @sm:grid-cols-2 @4xl:grid-cols-[1fr_1fr_10rem_10rem_auto]">
-        <label>Source<input className={field} name="source" placeholder="All sources" defaultValue={filters.source} /></label>
-        <label>Type<input className={field} name="type" placeholder="All types" defaultValue={filters.type} /></label>
-        <label>From (UTC)<input className={field} name="from" type="date" required defaultValue={filters.from} /></label>
-        <label>Before (UTC)<input className={field} name="to" type="date" required defaultValue={filters.to} /></label>
+        <label>{t('Source', 'Источник')}<input className={field} name="source" placeholder={t('All sources', 'Все источники')} defaultValue={filters.source} /></label>
+        <label>{t('Type', 'Тип')}<input className={field} name="type" placeholder={t('All types', 'Все типы')} defaultValue={filters.type} /></label>
+        <label>{t('From (UTC)', 'С (UTC)')}<input className={field} name="from" type="date" required defaultValue={filters.from} /></label>
+        <label>{t('Before (UTC)', 'До (UTC)')}<input className={field} name="to" type="date" required defaultValue={filters.to} /></label>
         <div className="flex gap-2 @sm:col-span-2 @4xl:col-span-1">
-          <button type="submit" className="min-h-9 rounded-md bg-primary px-3 text-sm text-primary-foreground hover:opacity-90">Apply filters</button>
-          <button type="reset" className={button}>Reset</button>
+          <button type="submit" className="min-h-9 rounded-md bg-primary px-3 text-sm text-primary-foreground hover:opacity-90">{t('Apply filters', 'Применить')}</button>
+          <button type="reset" className={button}>{t('Reset', 'Сбросить')}</button>
         </div>
       </div>
-      {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+      {invalidRange && <p role="alert" className="mt-2 text-sm text-destructive">{t('Choose a range of 1 to 90 UTC days. The end date is excluded.', 'Выберите период от 1 до 90 дней по UTC. Конечная дата не включается.')}</p>}
     </form>
   )
 }
 
 function Freshness({ report }: { report: Report }) {
+  const t = useT()
+  const zoneLabel = useZoneLabel()
+  const title = t('Source freshness', 'Актуальность данных')
   const { staleAfterSeconds: seconds, sourcesTruncated } = report
   const sources = report.sources ?? []
   const fresh = sources.filter(source => source.status === 'fresh').length
-  const threshold = seconds % 60 ? `${seconds}s` : `${seconds / 60} min`
+  const threshold = seconds % 60 ? t(`${seconds}s`, `${seconds} с`) : t(`${seconds / 60} min`, `${seconds / 60} мин`)
   return (
     <details open className={panel}>
       <summary className={disclosure}>
-        Source freshness <span className={`ml-2 font-normal ${hint}`}>{fresh} fresh · {sources.length - fresh} stale{sourcesTruncated && ' (shown)'}</span>
+        {title} <span className={`ml-2 font-normal ${hint}`}>
+          {t(`${fresh} fresh · ${sources.length - fresh} stale`, `Актуальных: ${fresh} · Устаревших: ${sources.length - fresh}`)}
+          {sourcesTruncated && t(' (shown)', ' (среди показанных)')}
+          {' · '}{zoneLabel}
+        </span>
       </summary>
       <p className={`px-3 pb-2 ${hint}`}>
-        Stale after {threshold} without traffic. Freshness does not indicate recovery. Only the source filter applies.
-        {sourcesTruncated && ' Showing 200 sources. Filter by source to narrow the list.'}
+        {t(`Stale after ${threshold} without traffic. Freshness does not indicate recovery. Only the source filter applies.`,
+          `Данные устаревают, если не обновляются ${threshold}. Новые данные не означают, что работа восстановлена. Учитывается только фильтр по источнику.`)}
+        {sourcesTruncated && t(' Showing 200 sources. Filter by source to narrow the list.', ' Показано 200 источников. Уточните фильтр по источнику.')}
       </p>
       {sources.length ? (
-        <ul aria-label="Source freshness" tabIndex={0} className="max-h-48 divide-y overflow-y-auto border-t text-xs">
+        <ul aria-label={title} tabIndex={0} className="max-h-48 divide-y overflow-y-auto border-t text-xs">
           {sources.map(source => (
             <li key={source.sourceId} className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 px-3 py-2 wrap-anywhere md:grid-cols-[1fr_5rem_1fr_1fr]">
               <span className="font-mono">{source.sourceId}</span>
-              <span className={`font-medium capitalize ${source.status === 'fresh' ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'}`}>{source.status}</span>
-              <span className="col-span-2 md:col-span-1"><span className={hint}>Last seen </span><Timestamp value={source.lastSeenAt} /> UTC</span>
-              <span className="col-span-2 md:col-span-1"><span className={hint}>Last event </span>{source.lastEventAt ? <><Timestamp value={source.lastEventAt} /> UTC</> : '—'}</span>
+              <span className={`font-medium capitalize ${source.status === 'fresh' ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'}`}>
+                {source.status === 'fresh' ? t('fresh', 'актуальны') : t('stale', 'устарели')}
+              </span>
+              <span className="col-span-2 md:col-span-1"><span className={hint}>{t('Last seen', 'Последняя активность')} </span><Timestamp value={source.lastSeenAt} /></span>
+              <span className="col-span-2 md:col-span-1"><span className={hint}>{t('Last event', 'Последнее событие')} </span>{source.lastEventAt ? <Timestamp value={source.lastEventAt} /> : '—'}</span>
             </li>
           ))}
         </ul>
-      ) : <p className="border-t p-3 text-sm">No matching sources.</p>}
+      ) : <p className="border-t p-3 text-sm">{t('No matching sources.', 'Подходящих источников нет.')}</p>}
     </details>
   )
 }
 
 function Daily({ report }: { report: Report }) {
+  const t = useT()
+  const title = t('Daily activity', 'Активность по дням')
+  const format = formats[useLanguage()]
   const { dailyTruncated } = report
   const daily = report.daily ?? []
   const count = daily.reduce((sum, group) => sum + group.count, 0)
@@ -89,59 +108,62 @@ function Daily({ report }: { report: Report }) {
   return (
     <details open className={panel}>
       <summary className={disclosure}>
-        Daily activity <span className={`ml-2 font-normal wrap-anywhere ${hint}`}>
-          {format.format(count)} events · Weight {format.format(weight)}{dailyTruncated && ' (shown groups only)'}
+        {title} <span className={`ml-2 font-normal wrap-anywhere ${hint}`}>
+          {t(`${format.format(count)} events · Weight ${format.format(weight)}`, `Событий: ${format.format(count)} · Вес: ${format.format(weight)}`)}
+          {dailyTruncated && t(' (shown groups only)', ' (только показанные группы)')}
         </span>
       </summary>
-      {dailyTruncated && <p className="px-3 pb-2 text-xs text-amber-800 dark:text-amber-300">Showing the 500 most recent groups. Narrow the date range or filter by source or type.</p>}
-      {daily.some(group => group.capped) && <p className={`px-3 pb-2 ${hint}`}>≥256 is a lower bound for that UTC day, source and type.</p>}
+      {dailyTruncated && <p className="px-3 pb-2 text-xs text-amber-800 dark:text-amber-300">{t('Showing the 500 most recent groups. Narrow the date range or filter by source or type.', 'Показаны последние 500 групп. Сократите период или выберите источник либо тип.')}</p>}
+      {daily.some(group => group.capped) && <p className={`px-3 pb-2 ${hint}`}>{t('≥256 is a lower bound for that UTC day, source and type.', '≥256 — нижняя граница для данного дня по UTC, источника и типа.')}</p>}
       {daily.length ? (
-        <ul aria-label="Daily activity" tabIndex={0} className="max-h-64 divide-y overflow-y-auto border-t text-xs">
+        <ul aria-label={title} tabIndex={0} className="max-h-64 divide-y overflow-y-auto border-t text-xs">
           {daily.map(group => (
             <li key={JSON.stringify([group.day, group.sourceId, group.type])}
               className="grid items-center gap-x-3 gap-y-1 px-3 py-2 wrap-anywhere md:grid-cols-[6rem_1fr_1fr_2fr]">
               <time dateTime={group.day} className={hint}>{group.day} UTC</time>
               <span className="font-mono">{group.sourceId}</span>
               <span className="font-medium">{group.type}</span>
-              <dl className="grid grid-cols-3 gap-2 text-right">
+              <dl className="grid grid-cols-[1fr_1fr_minmax(5rem,1fr)] gap-2 text-right">
                 <div>
-                  <dt className={hint}>Count</dt>
+                  <dt className={hint}>{t('Count', 'Число')}</dt>
                   <dd className="relative font-semibold">
                     <span aria-hidden className="absolute inset-y-0 right-0 rounded-sm bg-primary/15" style={{ width: `${100 * group.count / peak}%` }} />
                     {format.format(group.count)}
                   </dd>
                 </div>
-                <div><dt className={hint}>Weight</dt><dd>{format.format(group.weight)}</dd></div>
-                <div><dt className={hint}>Distinct</dt><dd>{group.capped && '≥'}{format.format(group.distinct)}</dd></div>
+                <div><dt className={hint}>{t('Weight', 'Вес')}</dt><dd>{format.format(group.weight)}</dd></div>
+                <div><dt className={hint}>{t('Distinct', 'Уникальных')}</dt><dd>{group.capped && '≥'}{format.format(group.distinct)}</dd></div>
               </dl>
             </li>
           ))}
         </ul>
-      ) : <p className="border-t p-3 text-sm">No activity for these filters.</p>}
+      ) : <p className="border-t p-3 text-sm">{t('No activity for these filters.', 'По заданным фильтрам активности нет.')}</p>}
     </details>
   )
 }
 
 function EventRow({ event }: { event: Report['data'][number] }) {
+  const t = useT()
+  const format = formats[useLanguage()]
   const labels = Object.entries(event.labels ?? {})
   return (
     <li>
       <details className="group">
         <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 hover:bg-muted">
           <span className="grid min-w-0 flex-1 items-center gap-x-3 gap-y-1 text-xs wrap-anywhere md:grid-cols-[12rem_1fr_1fr_1fr_9rem]">
-            <span className={hint}><span className="sr-only">Observed </span><Timestamp value={event.observedAt} /> UTC</span>
+            <span className={hint}><span className="sr-only">{t('Observed', 'Зафиксировано')} </span><Timestamp value={event.observedAt} /></span>
             <span className="text-sm font-semibold">{event.type}</span>
             <span className="font-mono">{event.sourceId}</span>
             <span className="font-mono text-muted-foreground">{event.id}</span>
-            <span>Weight {format.format(event.weight)}</span>
+            <span>{t('Weight', 'Вес')} {format.format(event.weight)}</span>
           </span>
           <ChevronDown aria-hidden size={16} className="shrink-0 group-open:rotate-180" />
         </summary>
         <div className="space-y-2 bg-muted/50 px-3 py-2 text-xs">
-          <p>Occurred <Timestamp value={event.occurredAt} /> UTC · Sequence #{event.sequence}</p>
+          <p>{t('Occurred', 'Произошло')} <Timestamp value={event.occurredAt} /> · {t('Sequence #', 'Запись №')}{event.sequence}</p>
           {labels.length ? (
             <>
-              <h3 className="font-semibold">Labels</h3>
+              <h3 className="font-semibold">{t('Labels', 'Метки')}</h3>
               <dl className="space-y-1">
                 {labels.map(([key, value]) => (
                   <div key={key} className="grid grid-cols-[1fr_2fr] gap-2 wrap-anywhere">
@@ -151,7 +173,7 @@ function EventRow({ event }: { event: Report['data'][number] }) {
                 ))}
               </dl>
             </>
-          ) : <p>No labels recorded.</p>}
+          ) : <p>{t('No labels recorded.', 'Метки не записаны.')}</p>}
         </div>
       </details>
     </li>
@@ -159,6 +181,9 @@ function EventRow({ event }: { event: Report['data'][number] }) {
 }
 
 export default function Events() {
+  const t = useT()
+  const zoneLabel = useZoneLabel()
+  const title = t('Events', 'События')
   const [params] = useSearchParams()
   const [today] = useState(Date.now)
   const date = (offset: number) => new Date(today + offset * day).toISOString().slice(0, 10)
@@ -181,7 +206,7 @@ export default function Events() {
   const events = request.data?.pages.flatMap(page => page.data) ?? []
   return (
     <div className="space-y-3">
-      <Heading title="Events" description="Source traffic and discrete events over up to 90 UTC days." request={request} />
+      <Heading title={title} description={t('Source traffic and discrete events over up to 90 UTC days.', 'Активность источников и отдельные события за период до 90 дней по UTC.')} request={request} />
       <Filters key={params.toString()} filters={filters} />
       {(!report || (request.error && !request.isFetchNextPageError)) && <Feedback request={request} />}
       {report && <>
@@ -190,18 +215,19 @@ export default function Events() {
         {report.history.available && <>
           <Daily report={report} />
           <section className="space-y-2">
-            <h2 className="font-semibold">Event log</h2>
-            <p role="status" className={hint}>{events.length} loaded. Latest observed first. Expand an event to inspect its labels.</p>
+            <h2 className="font-semibold">{t('Event log', 'Журнал событий')} <span className={`font-normal ${hint}`}>· {zoneLabel}</span></h2>
+            <p role="status" className={hint}>{t(`${events.length} loaded. Latest observed first. Expand an event to inspect its labels.`,
+              `Загружено: ${events.length}. Сначала показаны последние зарегистрированные события. Разверните событие, чтобы посмотреть метки.`)}</p>
             {events.length ? (
-              <ol aria-label="Events" className={`${panel} divide-y`}>
+              <ol aria-label={title} className={`${panel} divide-y`}>
                 {events.map(event => <EventRow key={event.sequence} event={event} />)}
               </ol>
-            ) : !request.error && <Feedback request={request} empty="No matching events. Try a wider date range or reset the filters." />}
+            ) : !request.error && <Feedback request={request} empty={t('No matching events. Try a wider date range or reset the filters.', 'Подходящих событий нет. Расширьте период или сбросьте фильтры.')} />}
             {request.isFetchNextPageError ? (
               <Feedback request={{ ...request, refetch: () => request.fetchNextPage() }} />
             ) : request.hasNextPage && (
               <button className={`${button} w-full`} disabled={request.isFetching} onClick={() => request.fetchNextPage()}>
-                {request.isFetchingNextPage ? 'Loading…' : 'Load more'}
+                {request.isFetchingNextPage ? t('Loading…', 'Загрузка…') : t('Load more', 'Загрузить ещё')}
               </button>
             )}
           </section>

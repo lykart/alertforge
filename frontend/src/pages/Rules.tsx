@@ -2,11 +2,12 @@ import { useMutation } from '@tanstack/react-query'
 import { Check, Download, FileUp, GitCompare, LoaderCircle, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { api, unwrap } from '../api'
+import { api, errorText, unwrap } from '../api'
 import { RuleDiff } from '../components/RuleDiff'
 import { RuleEditor } from '../components/RuleEditor'
 import { RuleImport } from '../components/RuleImport'
-import { ReplayFields, replayQuery } from './Replay'
+import { useT } from '../i18n'
+import { ReplayFields, replayError, replayQuery } from './Replay'
 import { button, panel } from './shared'
 
 const baseline = `apiVersion: alertforge.io/v1alpha1
@@ -38,8 +39,10 @@ function download(name: string, value: string) {
 function Editor({ side, value, change, disabled }: {
   side: Side; value: string; change: (value: string) => void; disabled: boolean
 }) {
+  const t = useT()
+  const original = side === 'Baseline'
   const file = useRef<HTMLInputElement>(null)
-  const [fileError, setFileError] = useState('')
+  const [fileError, setFileError] = useState<'' | 'size' | 'read'>('')
   const validation = useMutation({
     gcTime: 0, networkMode: 'always',
     mutationFn: async (document: string) => {
@@ -52,33 +55,43 @@ function Editor({ side, value, change, disabled }: {
   const tool = 'inline-flex size-8 items-center justify-center rounded hover:bg-muted disabled:opacity-50'
   return (
     <section className="min-w-0">
-      <header className="flex items-center gap-1 border-b bg-background px-2 py-1.5">
-        <h2 className="mr-auto px-1 text-sm font-semibold">{side}</h2>
+      <header className="flex flex-wrap items-center gap-1 border-b bg-background px-2 py-1.5">
+        <h2 className="mr-auto px-1 text-sm font-semibold">{original ? t('Baseline', 'Исходный набор') : t('Candidate', 'Новый набор')}</h2>
         <input hidden ref={file} type="file" accept=".yml,.yaml,.json" onChange={async event => {
           const item = event.target.files?.[0]
           event.target.value = ''
           if (!item) return
-          if (item.size > 256 * 1024) return setFileError('Choose a RuleSet up to 256 KiB.')
-          try { change(await item.text()); setFileError('') } catch { setFileError('Could not read the file.') }
+          if (item.size > 256 * 1024) return setFileError('size')
+          try { change(await item.text()); setFileError('') } catch { setFileError('read') }
         }} />
-        <button className={tool} disabled={disabled} title="Open RuleSet" aria-label={`Open ${side} YAML`} onClick={() => file.current?.click()}><FileUp size={16} /></button>
-        <button className={tool} title="Download RuleSet" aria-label={`Download ${side} YAML`} onClick={() => download(`${side.toLowerCase()}.yaml`, value)}><Download size={16} /></button>
+        <button className={tool} disabled={disabled} title={t('Open RuleSet', 'Открыть RuleSet')}
+          aria-label={t(`Open ${side} YAML`, original ? 'Открыть YAML исходного набора' : 'Открыть YAML нового набора')}
+          onClick={() => file.current?.click()}><FileUp size={16} /></button>
+        <button className={tool} title={t('Download RuleSet', 'Скачать RuleSet')}
+          aria-label={t(`Download ${side} YAML`, original ? 'Скачать YAML исходного набора' : 'Скачать YAML нового набора')}
+          onClick={() => download(`${side.toLowerCase()}.yaml`, value)}><Download size={16} /></button>
         <button className="ml-1 inline-flex h-8 items-center gap-1 rounded border bg-card px-2 text-xs font-medium hover:bg-muted disabled:opacity-60"
-          disabled={disabled || validation.isPending} aria-label={`Validate ${side}`} onClick={() => validation.mutate(value)}>
-          {validation.isPending ? 'Checking…' : current && validation.isSuccess ? <><Check size={14} /> Valid</> : 'Validate'}
+          disabled={disabled || validation.isPending} aria-label={t(`Validate ${side}`, original ? 'Проверить исходный набор' : 'Проверить новый набор')} onClick={() => validation.mutate(value)}>
+          {validation.isPending ? t('Checking…', 'Проверка…') : current && validation.isSuccess ? <><Check size={14} /> {t('Valid', 'Верно')}</> : t('Validate', 'Проверить')}
         </button>
       </header>
-      <RuleEditor label={`${side} YAML`} value={value} onChange={text => { setFileError(''); change(text) }} disabled={disabled} />
-      {fileError && <p role="alert" className="p-3 text-sm text-destructive">{fileError}</p>}
-      {current && validation.error && <pre role="alert" className="border-t p-3 text-xs whitespace-pre-wrap text-destructive wrap-anywhere">{validation.error.message}</pre>}
+      <RuleEditor label={t(`${side} YAML`, original ? 'YAML исходного набора' : 'YAML нового набора')} value={value} onChange={text => { setFileError(''); change(text) }} disabled={disabled} />
+      {fileError && <p role="alert" className="p-3 text-sm text-destructive">
+        {fileError === 'size' ? t('Choose a RuleSet up to 256 KiB.', 'Выберите RuleSet размером до 256 КиБ.') : t('Could not read the file.', 'Не удалось прочитать файл.')}
+      </p>}
+      {current && validation.error && <pre role="alert" className="border-t p-3 text-xs whitespace-pre-wrap text-destructive wrap-anywhere">{errorText(validation.error, t)}</pre>}
     </section>
   )
 }
 
 export default function Rules() {
+  const t = useT()
   const { state } = useLocation()
-  const [window] = useState(() => state?.replay ?? {
-    from: new Date(Date.now() - 86400000).toISOString(), to: new Date().toISOString(),
+  const [window] = useState(() => {
+    const now = new Date().setUTCMilliseconds(0)
+    return state?.replay ?? {
+      from: new Date(now - 86400000).toISOString(), to: new Date(now).toISOString(),
+    }
   })
   const [docs, setDocs] = useState(initial)
   const [importing, setImporting] = useState(false)
@@ -101,10 +114,10 @@ export default function Rules() {
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Rules</h1>
-          <p className="text-sm text-muted-foreground">Compare matches on recorded alerts. Edits are temporary and never send notifications.</p>
+          <h1 className="text-xl font-semibold tracking-tight">{t('Rules', 'Правила')}</h1>
+          <p className="text-sm text-muted-foreground">{t('Compare matches on recorded alerts. Edits are temporary and never send notifications.', 'Сравните срабатывания правил на записанных алертах. Правки временные, уведомления не отправляются.')}</p>
         </div>
-        <button className={button} disabled={run.isPending} onClick={() => setImporting(true)}><Upload size={15} /> Import Alertmanager</button>
+        <button className={button} disabled={run.isPending} onClick={() => setImporting(true)}><Upload size={15} /> {t('Import Alertmanager', 'Импорт из Alertmanager')}</button>
       </header>
       <div className={`${panel} grid min-w-0 overflow-hidden divide-y lg:grid-cols-2 lg:divide-x lg:divide-y-0`}>
         {(['Baseline', 'Candidate'] as const).map(side =>
@@ -115,17 +128,17 @@ export default function Rules() {
         run.mutate(new FormData(event.currentTarget))
       }}>
         <fieldset disabled={run.isPending} className="grid min-w-0 items-end gap-2 text-xs font-medium text-muted-foreground sm:grid-cols-2 xl:grid-cols-[14rem_14rem_1fr_1.2fr_auto]">
-          <legend className="mb-1 text-sm font-semibold text-foreground">{state?.replay ? 'Window from Replay' : 'Replay window'}</legend>
+          <legend className="mb-1 text-sm font-semibold text-foreground">{state?.replay ? t('Window from Replay', 'Период из раздела «Воспроизведение»') : t('Replay window', 'Период воспроизведения')}</legend>
           <ReplayFields initial={window} />
           <button type="submit" className="inline-flex min-h-9 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm text-primary-foreground hover:opacity-90 disabled:opacity-60 sm:col-span-full sm:justify-self-end xl:col-auto">
-            {run.isPending ? <><LoaderCircle size={16} className="motion-safe:animate-spin" /> Comparing…</> : <><GitCompare size={16} /> Compare rules</>}
+            {run.isPending ? <><LoaderCircle size={16} className="motion-safe:animate-spin" /> {t('Comparing…', 'Сравнение…')}</> : <><GitCompare size={16} /> {t('Compare rules', 'Сравнить правила')}</>}
           </button>
         </fieldset>
-        {run.error && <pre role="alert" className="text-sm whitespace-pre-wrap text-destructive wrap-anywhere">{run.error.message}</pre>}
+        {run.error && <pre role="alert" className="text-sm whitespace-pre-wrap text-destructive wrap-anywhere">{replayError(errorText(run.error, t), t)}</pre>}
       </form>
       {run.data ? <RuleDiff report={run.data} /> : <p className="border-t pt-3 text-xs text-muted-foreground">
-        {docs.Baseline === baseline && docs.Candidate === candidate && 'Example: the candidate also routes firing warnings to triage. '}
-        Download your YAML before leaving this page.
+        {docs.Baseline === baseline && docs.Candidate === candidate && t('Example: the candidate also routes firing warnings to triage. ', 'Пример: новый набор также направляет активные предупреждения в triage. ')}
+        {t('Download your YAML before leaving this page.', 'Скачайте YAML перед уходом со страницы.')}
       </p>}
       {importing && <RuleImport close={() => setImporting(false)} apply={change} />}
     </div>

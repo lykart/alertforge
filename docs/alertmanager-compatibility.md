@@ -12,8 +12,9 @@ tagged sources below as the versioned specification. The
 pinned tag and executable determine the expected behavior.
 
 The first public AlertForge v0.1.0 targets every functional row below,
-including the Stage 20 cluster checks. Until those checks pass, describe
-development builds as single-instance only. See the [roadmap](roadmap.md#release-gates) for
+including the Stage 20 cluster checks. Development builds support
+[shared PostgreSQL](ha.md) with different failure semantics from gossip.
+See the [roadmap](roadmap.md#release-gates) for
 AlertForge-specific release gates. Functional parity allows a different UI,
 storage engine, internal clustering protocol and CLI entry point. It
 requires equivalent operator workflows and observable behavior, with wire
@@ -88,8 +89,8 @@ using both raw requests and the pinned clients.
 | Surface | Status | What must match and how to verify it |
 |---|---|---|
 | API v2 alerts | Partial | `GET` and `POST /api/v2/alerts` and `GET /api/v2/alerts/groups`: compare batch ingestion, status flags (including unprocessed alerts and muted groups), label/receiver filters including `receiver_matchers`, grouping, fingerprints and silence/inhibition identifiers. |
-| API v2 status and receivers | Planned | `GET /api/v2/status` and `GET /api/v2/receivers`: check uptime, version and cluster/status data, redacted original config, receiver labels and receiver matcher filtering. |
-| API v2 silences | Planned | `GET` and `POST /api/v2/silences`, `GET` and `DELETE /api/v2/silence/{silenceID}`: exercise creation, update, lookup, expiration, matchers and state filters. |
+| API v2 status and receivers | Partial | `GET /api/v2/receivers` supports receiver labels and matcher filtering. `GET /api/v2/status` exposes the [Grafana projection](grafana.md), not a deployable configuration. |
+| API v2 silences | Partial | List, lookup, create, update and expire local silences. Check remaining upstream error cases and limits. |
 | Experimental RPC API | Planned | Under `/api/`, exercise the pinned [`status.v3alpha.StatusService/GetStatus`][rpc] over Connect, gRPC and gRPC-Web, plus gRPC health and reflection, route prefixes and request limits. Treat the upstream experimental contract as version-specific. |
 | HTTP management and security | Partial | Existing AlertForge probes, metrics and scoped Basic/Bearer policies are distinct. Verify upstream [management endpoints][management] (`GET`/`HEAD /-/healthy`, `GET`/`HEAD /-/ready`, `POST /-/reload`), scrape endpoints, external URLs, reverse proxy paths, CORS defaults/allowlist, request limits and [web TLS, mTLS and Basic authentication][https]. Test the pinned server's retired API v1 responses on the compatibility surface without shadowing AlertForge's own Read API. |
 | Web UI | Partial | Cover the operator workflows in the tagged [classic UI and Mantine `/ui/`][ui]: grouped alerts, filters and receiver/status views, links from alerts and silences, silence creation/edit/expiry and query, status/cluster visibility and redacted configuration display. Stage 7.1 provides Alerts, Timeline, Sources and System backed by the generated client. Test route prefixes, auth and stale or unavailable data in a browser. |
@@ -102,15 +103,73 @@ using both raw requests and the pinned clients.
 | Replay, correlation and Notification Outbox (AlertForge) | Planned | Replay twice from the same clock, order and snapshot without touching live state or sending. Validate live/replay correlation, incident state across restarts, atomic outbox writes, obsolete-job checks and commit/send/ack crash recovery. |
 | OIDC, RBAC and audit (AlertForge) | Planned | Exercise OIDC sessions, scoped service/user credentials, read/ingest/admin access, and auditable configuration and suppression changes and denials. Verify role checks on both the UI and direct API requests. |
 
+## Prometheus protocol scope and API v2 evidence
+
+For Prometheus and VMAlert senders, configure the Alertmanager **v2**
+notification protocol: HTTP `POST /api/v2/alerts`, `application/json`, an
+uncompressed array of alert objects. Enable an [ingestion policy](adr/0008-access-policies.md)
+on the service listener. AlertForge accepts up to 1,000 alerts and 2 MiB per
+request. `204` acknowledges the State transaction, not downstream delivery.
+`GET /metrics` is a Prometheus scrape endpoint. Remote Write, Remote Read,
+PromQL, rule evaluation and Alertmanager API v1 are outside this contract.
+AlertForge's [native API](openapi.yaml), [Companion webhook](companion.md)
+and [Gateway publisher](gateway.md) are separate interfaces.
+
+Run [api-v2-v1](../test/compatibility/api_v2.py) from the repository root
+with Python 3.11+ and the extracted v0.35.1 release directory:
+
+```sh
+task build
+AM_BIN=/path/to/extracted-release python3 test/compatibility/api_v2.py
+```
+
+`AF_BIN` can override `bin/alertforge`. The fixture checks the baseline
+version, prints both executable SHA-256 values and starts two single-node
+processes on ephemeral loopback ports with disposable storage. Alertmanager
+has clustering disabled and one `sink` receiver without integrations.
+AlertForge uses SQLite, anonymous access, `server.alertmanager_ingest: true`
+and a shadow route to `sink`. Both receive the same synthetic
+HTTP requests. Relative to the UTC test clock, the explicit period starts
+at −60 s, renews from +300 s to +600 s and resolves at −1 s. The second
+alert omits both timestamps. Native history is a separate observation
+point, never a substitute for a successful v2 read.
+
+Local run on 2026-12-23 (darwin/arm64, [archive checksum below](#offline-validation-evidence),
+AlertForge development tree based on `791f77e`):
+
+| Fixture | Baseline: Alertmanager v0.35.1 | Observed: AlertForge |
+|---|---|---|
+| `batch`, `retry`, `renew` | 200, empty body; stable fingerprints; updated UTF-8 annotation and lease | 200; matching fingerprints, annotations, receivers, status, explicit period and generator link |
+| `empty`, `malformed` | `[]` → 200; truncated JSON → 400 with JSON error object | Same |
+| `mixed`, `partial-ingest` | 400 with JSON string for empty labels; valid sibling visible | Same |
+| `resolve`, `resolved` | 200; resolved alert absent from active list | 200; native history also records `resolved` and supplied end |
+| `batch-state`, `filter`, `receivers` | 200; exact and combined regex/negative/receiver filters select one alert; one receiver | 200 with matching results |
+| `groups`, `status` | 200; two groups by alert name, cluster disabled | 200; matching groups, actual AlertForge version, gossip disabled |
+| `create`, `lookup`, `update`, `silences`, `expire`, `expired` | 200; same ID across comment edit, active → expired after DELETE | Same lifecycle, including suppression and recovery |
+
+Active reads exclude passive Companion observations and closed periods.
+Two sources with identical labels produce separate rows with the same v2
+fingerprint. Without routing there are no selected receivers. Inhibition
+and schedule reasons reflect the latest plan; silence windows are checked
+at read time. Active snapshots allow 125,000 rows and 128 MiB of stored JSON.
+The response has a separate 128 MiB budget. Exceeding a limit returns 503
+rather than a partial result. Receiver names are sorted, not in file order.
+
+Pass means the recorded differences reproduced. A changed result fails
+the fixture and requires review. This run covers raw HTTP only; it does
+not establish automatic expiry, full filter semantics,
+authenticated or split listeners, real sender retries, RPC, delivery or HA.
+There is no simulation or receiver-delivery evidence in this fixture.
+
 ## Grafana client acceptance
 
-These are planned compatibility tests, separate from the existing
-[Prometheus and Infinity dashboard](grafana.md). Record client versions
-and run the same fixtures against the baseline and AlertForge.
+`task test:grafana-am` passed with Grafana 13.4.1 and Chromium: built-in
+Prometheus Alertmanager source Test, grouped alerts, notification configuration,
+silence preview and creation, edit, expiry, suppression and recovery. Both
+Grafana proxy paths parsed status. This is separate from the
+[Prometheus and Infinity dashboard](grafana.md).
 
-- Provision Grafana's built-in `alertmanager` source with `implementation:
-  prometheus`. Verify Save & Test, forwarding Grafana-managed alerts,
-  silence list/create/edit/expire and read-only contact points, policies
+- Compare forwarding Grafana-managed alerts and read-only contact points, policies
   and templates. Confirm reader permissions cannot mutate silences.
 - Exercise the Camptocamp Prometheus Alertmanager data source on a supported
   Grafana version. Switch only the server URL. Compare existing table and
@@ -122,16 +181,34 @@ and run the same fixtures against the baseline and AlertForge.
 
 These are Stage 20 checks for a full-parity claim. Compare with the tagged
 [HA design and operating guide][ha], from normal operation to faults.
-AlertForge may implement coordination through PostgreSQL. A different
+AlertForge coordinates through PostgreSQL. A different
 mechanism is acceptable only if the corresponding external guarantees
 are demonstrated; record any differences in partition or dependency
 failure behavior.
 
 | Area | Status | Required evidence |
 |---|---|---|
-| Deployment, peers and status | Planned | Verify single-instance and multi-instance operation, startup convergence, health/status/metrics, joins, replacement, peer loss and reconnect. Map upstream peer discovery, address/transport, settling and timeout settings to the supported topology, and demonstrate protected coordination traffic, including the equivalent of upstream experimental gossip mTLS. Document differing deployment and network requirements. |
-| State convergence and persistence | Planned | Show that silence creation, edits and expiry and notification deduplication converge across replicas and survive restart. Exercise concurrent writes, rolling restart, state retention and recovery. Confirm Prometheus fan-out to every instance works with duplicate input; avoid assumptions that only one node sees an alert. |
-| Notification coordination and failure | Planned | Compare healthy-cluster deduplication, timers, bounded takeover and recovery with a failed sender. Test network partitions and database loss separately: upstream favors delivery with possible duplicates during a split. Record duplicate/missed sends and convergence after healing; a topology that cannot deliver during an equivalent partition cannot count that row as Verified. |
+| Deployment, peers and status | Partial | [Three instances](../test/ha/README.md) exercise startup, readiness, loss of a leader and rejoin. There is no gossip listener. Independently validate TLS and primary fencing during a database promotion. |
+| State convergence and persistence | Partial | Concurrent PostgreSQL tests cover duplicate opens, expiry, silence CAS, job leases and stale ACKs. Verify rolling replacement and long-term retention under load. |
+| Notification coordination and failure | Partial | The sender-loss fixture below tests shared PostgreSQL. [Autonomous SQLite replicas](gossip.md) also support isolated delivery and silence convergence. Exercise asymmetric partitions and convergence after healing separately. |
+
+### Sender loss fixture
+
+Run `task build` and `AM_BIN=/path/to/extracted-release task test:ha-delivery`.
+The [fixture](../test/compat/ha.py) starts two gossip peers, then two AlertForge
+instances sharing PostgreSQL 17. Send the same firing alert to both peers,
+kill the sender after delivery, then submit the original and a new group
+to the survivor. With one-second group wait, two-second upstream peer
+timeout and a six-second observation window, the local sample was:
+
+| Pair | Initial webhook | New group after resubmission | Counts before / after |
+|---|---:|---:|---:|
+| Alertmanager v0.35.1 | 1.003 s | 3.018 s | 1 / 1 |
+| AlertForge | 1.923 s | 1.041 s | 1 / 1 |
+
+This run saw no duplicate. It did not interrupt a send between receiver
+acceptance and ACK, simulate an isolated database primary or measure
+worst-case takeover latency.
 
 ## Offline validation evidence
 

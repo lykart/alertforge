@@ -1,3 +1,4 @@
+import { Dropdown } from '../components/ui/select'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
@@ -5,18 +6,39 @@ import { ChevronRight, Clock3, Search, SlidersHorizontal, X } from 'lucide-react
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { api, unwrap, type Alert } from '../api'
 import { Muted } from '../components/Suppression'
+import { useT } from '../i18n'
+import { DateTimeField, useZone, useZoneLabel, wallTime } from '../time'
 import { alertName, button, Feedback, Heading, HistoryNotice, Pager, panel, Severity, Status, Timestamp, usePaging } from './shared'
 
-const statuses: Alert['status'][] = ['firing', 'resolved', 'expired', 'superseded']
 const field = 'block min-h-9 w-full min-w-0 rounded-md border border-input bg-card px-2 py-1.5 text-sm text-foreground'
-const names = new Map([['status', 'Status'], ['muted', 'Muted'], ['source', 'Source'], ['from', 'From'], ['to', 'Before'], ['label', 'Label']])
+
+function filterInstant(value: string) {
+  if (!value || value.endsWith('Z')) return value
+  return value.length === 16 ? `${value}:00Z` : `${value}Z`
+}
+
+function filterParam(iso: string) {
+  const utc = iso.replace(/(?:\.000)?Z$/, '')
+  return utc.length === 19 && utc.endsWith(':00') ? utc.slice(0, 16) : utc
+}
 
 function Filters() {
+  const t = useT()
+  const zone = useZone()
+  const zoneLabel = useZoneLabel()
+  const statuses = new Map([
+    ['firing', t('Firing', 'Активные')], ['resolved', t('Resolved', 'Завершённые')],
+    ['expired', t('Expired', 'Истёкшие')], ['superseded', t('Superseded', 'Заменённые')],
+  ])
+  const names = new Map([
+    ['status', t('Status', 'Статус')], ['muted', t('Muted', 'Подавление')], ['source', t('Source', 'Источник')],
+    ['from', t('From', 'С')], ['to', t('Before', 'До')], ['label', t('Label', 'Метка')],
+  ])
   const [params, setParams] = useSearchParams()
-  const [error, setError] = useState('')
+  const [error, setError] = useState<'' | 'labels' | 'range'>('')
   const [open, setOpen] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
-  const formRef = useRef<HTMLFormElement>(null)
+  const [reset, setReset] = useState(0)
   const active = [...params].filter(([key, value]) => names.has(key) && value)
   const advanced = new URLSearchParams(params)
   advanced.delete('status')
@@ -41,11 +63,11 @@ function Filters() {
     const labels = value('label').split('\n').filter(Boolean)
     const keys = labels.map(label => label.split('=')[0])
     if (labels.some(label => label.indexOf('=') < 1) || labels.length > 16 || new Set(keys).size !== labels.length) {
-      setError('Use one key=value per line, with up to 16 distinct keys.')
+      setError('labels')
       return
     }
-    if (value('from') && value('to') && value('from') >= value('to')) {
-      setError('The start of the range must be earlier than the end.')
+    if (value('from') && value('to') && Date.parse(value('from')) >= Date.parse(value('to'))) {
+      setError('range')
       return
     }
     const next = new URLSearchParams()
@@ -53,8 +75,9 @@ function Filters() {
       const current = params.get(key)
       if (current) next.set(key, current)
     }
-    for (const key of ['source', 'from', 'to']) {
-      if (value(key)) next.set(key, value(key))
+    if (value('source')) next.set('source', value('source'))
+    for (const key of ['from', 'to']) {
+      if (value(key)) next.set(key, filterParam(value(key)))
     }
     for (const label of labels) next.append('label', label)
     update(next)
@@ -63,28 +86,25 @@ function Filters() {
   }
 
   return (
-    <section aria-label="Alert filters" className={`${panel} @container p-2`}>
+    <section aria-label={t('Alert filters', 'Фильтры алертов')} className={`${panel} @container p-2`}>
       <div className="flex flex-wrap items-center gap-2">
-        <select aria-label="Status" name="status" value={params.get('status') ?? ''} className={`${field} max-w-40 flex-1`}
-          onChange={event => select('status', event.target.value)}>
-          <option value="">All statuses</option>
-          {statuses.map(status => <option value={status} key={status}>{status[0].toUpperCase() + status.slice(1)}</option>)}
-        </select>
-        <select aria-label="Suppression" value={params.get('muted') ?? ''} className={`${field} max-w-40 flex-1`}
-          onChange={event => select('muted', event.target.value)}>
-          <option value="">All alerts</option>
-          <option value="true">Muted</option>
-          <option value="false">Not muted</option>
-        </select>
+        <Dropdown label={t('Status', 'Статус')} value={params.get('status') ?? ''} className={`${field} max-w-40 flex-1 basis-32`}
+          onChange={value => select('status', value)} options={[['', t('All statuses', 'Все статусы')], ...statuses]} />
+        <Dropdown label={t('Suppression', 'Подавление')} value={params.get('muted') ?? ''} className={`${field} max-w-40 flex-1 basis-36`}
+          onChange={value => select('muted', value)} options={[['', t('All alerts', 'Все алерты')],
+            ['true', t('Muted', 'Подавленные')], ['false', t('Not muted', 'Без подавления')]]} />
         <button ref={toggle} type="button" className={button} aria-controls="alert-filters" aria-expanded={open}
           onClick={() => setOpen(!open)}>
-          <SlidersHorizontal size={14} /> Filters ({active.length})
+          <SlidersHorizontal size={14} /> {t('Filters', 'Фильтры')} ({active.length})
         </button>
         {active.map(([key, value], i) => {
-          const display = key === 'from' || key === 'to' ? `${value.replace('T', ' ')} UTC` : value
+          const display = key === 'from' || key === 'to' ? `${wallTime(filterInstant(value), zone).replace('T', ' ')} ${zoneLabel}`
+            : key === 'status' ? t(value, statuses.get(value) ?? value)
+            : key === 'muted' && value === 'true' ? t('true', 'да')
+            : key === 'muted' && value === 'false' ? t('false', 'нет') : value
           const text = key === 'label' ? value : `${names.get(key)}: ${display}`
           return (
-            <button type="button" key={`${key}-${i}`} aria-label={`Remove ${text}`}
+            <button type="button" key={`${key}-${i}`} aria-label={t(`Remove ${text}`, `Убрать фильтр «${text}»`)}
               className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-md border bg-muted px-2 text-left text-xs hover:bg-accent"
               onClick={() => {
                 const next = new URLSearchParams(params)
@@ -98,31 +118,33 @@ function Filters() {
         })}
         {(open || active.length > 0) && (
           <button type="button" className="ml-auto min-h-9 px-2 text-sm font-medium hover:underline" onClick={() => {
-            formRef.current?.reset()
+            setReset(n => n + 1)
             update(new URLSearchParams())
             toggle.current?.focus()
-          }}>Reset</button>
+          }}>{t('Reset', 'Сбросить')}</button>
         )}
       </div>
       <div id="alert-filters" hidden={!open}>
-        <form ref={formRef} key={advanced.toString()} onSubmit={apply}
+        <form key={`${reset}:${advanced}`} onSubmit={apply}
           className="mt-2 grid grid-cols-1 items-start gap-2 border-t pt-2 text-xs font-medium text-muted-foreground @xl:grid-cols-2 @5xl:grid-cols-[1fr_1.4fr_13rem_13rem_auto] [&>label]:min-w-0 [&>label>*]:mt-1">
-          <label>Source ID
-            <input name="source" defaultValue={params.get('source') ?? ''} className={field} placeholder="All sources" maxLength={64} />
+          <label>{t('Source ID', 'ID источника')}
+            <input name="source" defaultValue={params.get('source') ?? ''} className={field} placeholder={t('All sources', 'Все источники')} maxLength={64} />
           </label>
-          <label>Exact labels · one per line
-            <textarea name="label" rows={Math.min(4, Math.max(1, params.getAll('label').length))} className={field} defaultValue={params.getAll('label').join('\n')} placeholder="key=value" />
+          <label>{t('Exact labels · one per line', 'Точные метки · по одной в строке')}
+            <textarea name="label" rows={Math.min(4, Math.max(1, params.getAll('label').length))} className={field} defaultValue={params.getAll('label').join('\n')} placeholder={t('key=value', 'ключ=значение')} />
           </label>
           {['from', 'to'].map(bound => (
             <label key={bound}>
-              {bound === 'from' ? 'Starts from' : 'Starts before'} (UTC)
-              <input type="datetime-local" name={bound} defaultValue={params.get(bound) ?? ''} className={field} />
+              {bound === 'from' ? t('Starts from', 'Начало с') : t('Starts before', 'Начало до')} ({zoneLabel})
+              <DateTimeField name={bound} defaultValue={filterInstant(params.get(bound) ?? '')} className={field} />
             </label>
           ))}
           <button className="inline-flex min-h-9 items-center justify-center gap-2 rounded-md bg-primary px-3 text-sm text-primary-foreground hover:opacity-90 @xl:col-span-2 @5xl:col-span-1 @5xl:mt-5">
-            <Search size={15} /> Apply filters
+            <Search size={15} /> {t('Apply filters', 'Применить')}
           </button>
-          {error && <span role="alert" className="col-span-full text-destructive">{error}</span>}
+          {error && <span role="alert" className="col-span-full text-destructive">{error === 'labels'
+            ? t('Use one key=value per line, with up to 16 distinct keys.', 'Укажите по одной паре ключ=значение в строке. До 16 ключей без повторов.')
+            : t('The start of the range must be earlier than the end.', 'Начало периода должно быть раньше конца.')}</span>}
         </form>
       </div>
     </section>
@@ -141,12 +163,13 @@ function AlertLink({ alert }: { alert: Alert }) {
       {target && <span className="line-clamp-2">{target}</span>}
       {summary && summary !== target && <span className="line-clamp-1">{summary}</span>}
       <span className="block @4xl:hidden">{alert.sourceId}</span>
-      <span className="block @2xl:hidden"><Timestamp value={alert.startsAt} /> UTC</span>
+      <span className="block @2xl:hidden"><Timestamp value={alert.startsAt} /></span>
     </Link>
   )
 }
 
 function Duration({ alert }: { alert: Alert }) {
+  const t = useT()
   const firing = alert.status === 'firing'
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -159,38 +182,46 @@ function Duration({ alert }: { alert: Alert }) {
   if (!Number.isFinite(seconds)) return <>—</>
   const minutes = Math.floor(seconds / 60)
   const hours = Math.floor(minutes / 60)
-  const text = hours >= 24 ? `${Math.floor(hours / 24)}d ${hours % 24}h`
-    : hours ? `${hours}h ${minutes % 60}m`
-    : minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`
+  const text = hours >= 24 ? `${Math.floor(hours / 24)}${t('d', 'д')} ${hours % 24}${t('h', 'ч')}`
+    : hours ? `${hours}${t('h', 'ч')} ${minutes % 60}${t('m', 'м')}`
+    : minutes ? `${minutes}${t('m', 'м')} ${seconds % 60}${t('s', 'с')}` : `${seconds}${t('s', 'с')}`
   return (
-    <span className="inline-flex items-center gap-1 whitespace-nowrap" title={`${seconds}s`}>
+    <span className="inline-flex items-center gap-1 whitespace-nowrap" title={`${seconds}${t('s', 'с')}`}>
       <Clock3 size={12} aria-hidden="true" className="text-muted-foreground @2xl:hidden" />
       {text}
     </span>
   )
 }
 
+function columnTitle(english: string, russian: string) {
+  return function Header() {
+    const t = useT()
+    return t(english, russian)
+  }
+}
+
 const columns: ColumnDef<Alert>[] = [
-  { header: 'Alert', cell: ({ row }) => <AlertLink alert={row.original} /> },
-  { header: 'Status', cell: ({ row }) => <Status status={row.original.status} /> },
-  { header: 'Severity', cell: ({ row }) => <Severity value={row.original.labels.severity} /> },
-  { header: 'Duration', cell: ({ row }) => <Duration alert={row.original} /> },
-  { header: 'Source', accessorKey: 'sourceId' },
-  { header: 'Started ↓ (UTC)', cell: ({ row }) => <Timestamp value={row.original.startsAt} /> },
-  { header: 'Last seen (UTC)', cell: ({ row }) => <Timestamp value={row.original.lastSeenAt} /> },
+  { id: 'Alert', header: columnTitle('Alert', 'Алерт'), cell: ({ row }) => <AlertLink alert={row.original} /> },
+  { id: 'Status', header: columnTitle('Status', 'Статус'), cell: ({ row }) => <Status status={row.original.status} /> },
+  { id: 'Severity', header: columnTitle('Severity', 'Важность'), cell: ({ row }) => <Severity value={row.original.labels.severity} /> },
+  { id: 'Duration', header: columnTitle('Duration', 'Длительность'), cell: ({ row }) => <Duration alert={row.original} /> },
+  { header: columnTitle('Source', 'Источник'), accessorKey: 'sourceId' },
+  { id: 'startsAt', header: columnTitle('Started ↓', 'Начало ↓'), cell: ({ row }) => <Timestamp value={row.original.startsAt} /> },
+  { id: 'lastSeenAt', header: columnTitle('Last seen', 'Последний раз'), cell: ({ row }) => <Timestamp value={row.original.lastSeenAt} /> },
   { id: 'open', header: () => null, cell: () => <ChevronRight className="text-muted-foreground" size={16} /> },
 ]
 const widths = [
-  'row-span-3 min-w-0', '@2xl:w-30', '@2xl:w-26', '@2xl:w-22',
+  'row-span-3 min-w-0', '@2xl:w-30', '@2xl:w-26', '@2xl:w-28',
   'hidden @4xl:table-cell @4xl:w-1/7', 'hidden @2xl:table-cell @2xl:w-42',
   'hidden @5xl:table-cell @5xl:w-42', 'hidden @4xl:table-cell @4xl:w-9',
 ]
 
 function AlertTable({ data }: { data: Alert[] }) {
+  const t = useT()
   const table = useReactTable({ data, columns, getCoreRowModel: getCoreRowModel(), getRowId: alert => alert.id })
   return (
     <div className={`${panel} @container overflow-hidden`}>
-      <table aria-label="Alerts" className="block w-full table-fixed text-left text-xs @2xl:table">
+      <table aria-label={t('Alerts', 'Алерты')} className="block w-full table-fixed text-left text-xs @2xl:table">
         <thead className="border-b bg-muted text-muted-foreground @max-2xl:sr-only">
           {table.getHeaderGroups().map(group => (
             <tr key={group.id}>
@@ -219,6 +250,7 @@ function AlertTable({ data }: { data: Alert[] }) {
 }
 
 export function Alerts() {
+  const t = useT()
   const [params] = useSearchParams()
   const paging = usePaging()
   const label = params.getAll('label')
@@ -228,8 +260,8 @@ export function Alerts() {
     muted: params.has('muted') ? params.get('muted') === 'true' : undefined,
     source: params.get('source') || undefined,
     label: label.length ? label : undefined,
-    from: params.get('from') ? `${params.get('from')}:00Z` : undefined,
-    to: params.get('to') ? `${params.get('to')}:00Z` : undefined,
+    from: filterInstant(params.get('from') ?? '') || undefined,
+    to: filterInstant(params.get('to') ?? '') || undefined,
   }
   const request = useQuery({
     queryKey: ['alerts', query],
@@ -238,11 +270,11 @@ export function Alerts() {
   const page = request.data
   return (
     <div className="space-y-3">
-      <Heading title="Alerts" description="Recorded occurrences, newest starts first." request={request} />
+      <Heading title={t('Alerts', 'Алерты')} description={t('Recorded occurrences, newest starts first.', 'Срабатывания по времени начала, сначала новые.')} request={request} />
       <Filters />
       {page && <HistoryNotice history={page.history} />}
       {page?.data.length && !request.error ? <AlertTable data={page.data} /> :
-        <Feedback request={request} empty={params.size ? 'No alerts match these filters.' : 'No alert occurrences recorded.'} />}
+        <Feedback request={request} empty={params.size ? t('No alerts match these filters.', 'Нет алертов по этим фильтрам.') : t('No alert occurrences recorded.', 'Срабатываний пока нет.')} />}
       <Pager paging={paging} next={page?.nextCursor} />
     </div>
   )

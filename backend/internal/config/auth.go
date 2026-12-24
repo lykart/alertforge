@@ -11,6 +11,7 @@ type Auth struct {
 	Ingest   *Policy `yaml:"ingest"`
 	API      *Policy `yaml:"api"`
 	Silences *Policy `yaml:"silences"`
+	Audit    *Policy `yaml:"audit"`
 	UI       *Policy `yaml:"ui"`
 	Metrics  *Policy `yaml:"metrics"`
 	Probes   *Policy `yaml:"probes"`
@@ -21,6 +22,7 @@ type Policy struct {
 	UsersFile string   `yaml:"users_file"`
 	Sources   []Source `yaml:"sources"`
 	SourceID  string   `yaml:"source_id"`
+	Roles     []string `yaml:"roles"`
 }
 
 func (a *Auth) validate() error {
@@ -32,6 +34,7 @@ func (a *Auth) validate() error {
 		{"auth.ingest", a.Ingest},
 		{"auth.api", a.API},
 		{"auth.silences", a.Silences},
+		{"auth.audit", a.Audit},
 		{"auth.ui", a.UI},
 		{"auth.metrics", a.Metrics},
 		{"auth.probes", a.Probes},
@@ -57,6 +60,13 @@ func (p *Policy) validate(field string) error {
 	}
 
 	switch p.Type {
+	case "oidc":
+		if field != "auth.ui" && field != "auth.api" && field != "auth.silences" && field != "auth.audit" {
+			return fmt.Errorf("%s cannot use browser sessions", field)
+		}
+		if len(p.Roles) == 0 {
+			return fmt.Errorf("%s requires explicit roles", field)
+		}
 	case "none":
 		if field == "auth.ingest" {
 			if p.SourceID == "" {
@@ -79,7 +89,7 @@ func (p *Policy) validate(field string) error {
 		}
 		return validateSources(p.Sources, field+".sources")
 	default:
-		return fmt.Errorf("%s.type must be none, basic or bearer", field)
+		return fmt.Errorf("%s.type must be none, basic, bearer or oidc", field)
 	}
 	return nil
 }

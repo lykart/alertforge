@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Replicate current alert and incident heads between Gossip peers over TCP.
+- Pass accepted generator links to notification templates and add a tested
+  Telegram template example.
+
+- Add opt-in encrypted Gossip HA with per-node SQLite, replicated silence
+  heads and delivery receipts, peer status and metrics.
+
+- Support Alertmanager v2 groups, status, audited silences and optional
+  best-effort ingestion. Provision the built-in Grafana Alertmanager source.
+
+- Add authenticated Alertmanager v2 reads for active alerts and receivers,
+  with label matchers, suppression filters and active generator links.
+
+- Ship a local Helm chart and expand OpenAPI to cover direct ingestion,
+  probes and metrics. Add upgrade, rollback, client compatibility, webhook
+  failover, database outage and package checks.
+
+- Coordinate PostgreSQL background workers across replicas. Expose
+  `alertforge_worker_leader` and reject read-only PostgreSQL State at readiness.
+
+- Add optional OIDC sign-in, scoped roles and a transactional audit log
+  for silence mutations. Schema 8 backfills existing revisions.
+- Add verified offline transfer between SQLite and PostgreSQL.
+
+- Use consistent dropdown menus and show timestamps in browser time or
+  UTC. Keep the same instants when switching the display or editing forms.
+
+- Switch between English and Russian in the web console without losing
+  drafts or filters. Remember the selection in the browser.
+
 - Add weighted events, atomic deduplication, source heartbeats and UTC
   daily summaries with bounded distinct counts. Requires schema 7.
 

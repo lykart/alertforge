@@ -5,6 +5,7 @@ import { Compartment, EditorState, Transaction } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { useEffectEvent, useLayoutEffect, useRef } from 'react'
+import { useT } from '../i18n'
 
 type RuleEditorProps = {
   label: string
@@ -43,6 +44,8 @@ const highlighting = HighlightStyle.define([
 const access = new Compartment()
 
 export function RuleEditor({ label, value, onChange, disabled = false }: RuleEditorProps) {
+  const t = useT()
+  const description = t('Press Escape then Tab to leave the editor.', 'Чтобы выйти из редактора, нажмите Escape, затем Tab.')
   const host = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView | null>(null)
   const change = useEffectEvent(onChange)
@@ -81,11 +84,11 @@ export function RuleEditor({ label, value, onChange, disabled = false }: RuleEdi
         EditorView.contentAttributes.of({
           'aria-label': label,
           'aria-disabled': String(disabled),
-          'aria-description': 'Press Escape then Tab to leave the editor.',
+          'aria-description': description,
         }),
       ]),
     })
-  }, [label, disabled])
+  }, [label, disabled, description])
 
   useLayoutEffect(() => {
     const view = editor.current

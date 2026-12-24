@@ -1,13 +1,16 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { History, Plus, X } from 'lucide-react'
+import { Dropdown } from '../components/ui/select'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { api, unwrap } from '../api'
+import { api, errorText, unwrap } from '../api'
 import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
 import { useSuppression } from '../components/Suppression'
 import type { components } from '../generated/schema'
+import { useT, type Translate } from '../i18n'
+import { DateTimeField, useZoneLabel } from '../time'
 import { Feedback, Heading, panel, Timestamp } from './shared'
 
 type Silence = components['schemas']['Silence']
@@ -27,11 +30,13 @@ function expression({ name, op, value }: Matcher) {
 }
 
 function Summary({ silence }: { silence: Silence }) {
+  const t = useT()
   return (
     <div className="min-w-0 space-y-1.5">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className={`rounded-md px-2 py-0.5 font-medium capitalize ${colors[silence.status]}`}>
-          {silence.status}
+          {silence.status === 'active' ? t('active', 'Активно')
+            : silence.status === 'pending' ? t('pending', 'Запланировано') : t('expired', 'Завершено')}
         </span>
         {silence.matchers.map((matcher, i) => (
           <code key={i} className="rounded bg-muted px-1.5 py-0.5 whitespace-pre-wrap">{expression(matcher)}</code>
@@ -39,18 +44,19 @@ function Summary({ silence }: { silence: Silence }) {
       </div>
       <p className="text-sm whitespace-pre-wrap">{silence.comment}</p>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
-        <span>Start <Timestamp value={silence.startsAt} /></span>
-        <span>End <Timestamp value={silence.endsAt} /></span>
-        {silence.expiredAt && <span>Expired <Timestamp value={silence.expiredAt} /></span>}
+        <span>{t('Start', 'Начало')} <Timestamp value={silence.startsAt} /></span>
+        <span>{t('End', 'Конец')} <Timestamp value={silence.endsAt} /></span>
+        {silence.expiredAt && <span>{t('Expired', 'Завершено')} <Timestamp value={silence.expiredAt} /></span>}
       </div>
       <p className="text-muted-foreground">
-        Revision {silence.revision} by {silence.actor} · <Timestamp value={silence.updatedAt} />
+        {t(`Revision ${silence.revision} by ${silence.actor}`, `Версия ${silence.revision} · Автор: ${silence.actor}`)} · <Timestamp value={silence.updatedAt} />
       </p>
     </div>
   )
 }
 
 function Revisions({ id }: { id: string }) {
+  const t = useT()
   const request = useQuery({
     queryKey: ['silences', id],
     queryFn: async ({ signal }) => unwrap(await api.GET('/api/v1/silences/{id}', {
@@ -59,9 +65,9 @@ function Revisions({ id }: { id: string }) {
   })
   return (
     <section className="mx-3 mb-3 border-l-2 border-primary bg-muted/40 px-3 py-2">
-      <h3 className="mb-1 font-semibold">Revision history · <code>{id}</code></h3>
+      <h3 className="mb-1 font-semibold">{t('Revision history', 'История версий')} · <code>{id}</code></h3>
       {request.error || !request.data?.data.length ? (
-        <Feedback request={request} empty="No revisions recorded." />
+        <Feedback request={request} empty={t('No revisions recorded.', 'Нет сохранённых версий.')} />
       ) : (
         <ol className="divide-y">
           {request.data.data.map(item => (
@@ -78,6 +84,7 @@ function SilenceRow({ silence, writable, open }: {
   writable: boolean
   open: (action: Action) => void
 }) {
+  const t = useT()
   const [expanded, setExpanded] = useState(false)
   return (
     <li>
@@ -85,12 +92,12 @@ function SilenceRow({ silence, writable, open }: {
         <Summary silence={silence} />
         <div className="flex flex-wrap gap-1.5">
           <Button variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-            <History /> History
+            <History /> {t('History', 'История')}
           </Button>
           {writable && silence.status !== 'expired' && (
             <>
-              <Button variant="outline" onClick={() => open({ kind: 'edit', silence })}>Edit</Button>
-              <Button variant="outline" onClick={() => open({ kind: 'expire', silence })}>Expire</Button>
+              <Button variant="outline" onClick={() => open({ kind: 'edit', silence })}>{t('Edit', 'Изменить')}</Button>
+              <Button variant="outline" onClick={() => open({ kind: 'expire', silence })}>{t('Expire', 'Завершить')}</Button>
             </>
           )}
         </div>
@@ -100,13 +107,10 @@ function SilenceRow({ silence, writable, open }: {
   )
 }
 
-function dateInput(date: Date) {
-  return date.toISOString().slice(0, 19)
-}
-
-function timestamp(input: string, original?: string) {
-  if (original && input === dateInput(new Date(original))) return original
-  return new Date(input + 'Z').toISOString()
+class SilenceError extends Error {
+  constructor(message: string, readonly russian: string) {
+    super(message)
+  }
 }
 
 function SilenceDialog({ action, close, saved }: {
@@ -114,11 +118,13 @@ function SilenceDialog({ action, close, saved }: {
   close: () => void
   saved: () => void
 }) {
+  const t = useT()
+  const zoneLabel = useZoneLabel()
   const current = action.kind === 'create' ? undefined : action.silence
   const expiring = action.kind === 'expire'
-  const [now] = useState(() => Date.now())
-  const [startsAt, setStartsAt] = useState(() => dateInput(new Date(current?.startsAt ?? now)))
-  const [endsAt, setEndsAt] = useState(() => dateInput(new Date(current?.endsAt ?? now + 3600000)))
+  const [now] = useState(() => Math.floor(Date.now() / 1000) * 1000)
+  const [startsAt, setStartsAt] = useState(() => current?.startsAt ?? new Date(now).toISOString())
+  const [endsAt, setEndsAt] = useState(() => current?.endsAt ?? new Date(now + 3600000).toISOString())
   const [comment, setComment] = useState(current?.comment ?? '')
   const [matchers, setMatchers] = useState<Matcher[]>(() => action.kind === 'create'
     ? [{ name: 'alertname', op: '=', value: action.alertname }]
@@ -131,10 +137,10 @@ function SilenceDialog({ action, close, saved }: {
   const write = useMutation({
     mutationFn: async () => {
       if (!expiring) {
-        if (!comment.trim()) throw new Error('Enter a comment explaining the silence.')
-        if (matchers.some(m => !m.name.trim())) throw new Error('Enter a label name for each matcher.')
-        if (!(Date.parse(endsAt + 'Z') > Date.parse(startsAt + 'Z'))) throw new Error('End must be after start.')
-        if (Date.parse(endsAt + 'Z') <= Date.now()) throw new Error('End must be in the future.')
+        if (!comment.trim()) throw new SilenceError('Enter a comment explaining the silence.', 'Укажите причину заглушения в комментарии.')
+        if (matchers.some(m => !m.name.trim())) throw new SilenceError('Enter a label name for each matcher.', 'Укажите имя метки в каждом условии.')
+        if (!(Date.parse(endsAt) > Date.parse(startsAt))) throw new SilenceError('End must be after start.', 'Конец должен быть позже начала.')
+        if (Date.parse(endsAt) <= Date.now()) throw new SilenceError('End must be in the future.', 'Время окончания должно быть в будущем.')
       }
       const result = action.kind === 'expire'
         ? await api.POST('/api/v1/silences/{id}/expire', {
@@ -145,19 +151,20 @@ function SilenceDialog({ action, close, saved }: {
           params: { header },
           body: {
             id: current?.id, revision: current?.revision, matchers, comment: comment.trim(),
-            startsAt: timestamp(startsAt, current?.startsAt),
-            endsAt: timestamp(endsAt, current?.endsAt),
+            startsAt, endsAt,
           },
         })
       switch (result.response.status) {
         case 400:
         case 422:
-          throw new Error('Check label names, regular expressions and the UTC interval. At least one matcher must reject an empty value.')
+          throw new SilenceError('Check label names, regular expressions and the time interval. At least one matcher must reject an empty value.',
+            'Проверьте имена меток, регулярные выражения и интервал времени. Хотя бы одно условие должно исключать пустое значение.')
         case 403:
-          throw new Error('Your credentials do not allow silence changes.')
+          throw new SilenceError('Your credentials do not allow silence changes.', 'У вас нет прав на изменение заглушений.')
         case 404:
         case 409:
-          throw new Error('This silence may have changed or expired. Close this dialog and refresh the list.')
+          throw new SilenceError('This silence may have changed or expired. Close this dialog and refresh the list.',
+            'Возможно, заглушение изменилось или завершилось. Закройте окно и обновите список.')
       }
       return unwrap(result)
     },
@@ -170,36 +177,36 @@ function SilenceDialog({ action, close, saved }: {
         <Dialog.Overlay className="fixed inset-0 z-30 bg-black/45" />
         <Dialog.Content className="fixed top-1/2 left-1/2 z-40 max-h-[92dvh] w-[min(40rem,94vw)] -translate-1/2 overflow-auto rounded-lg border bg-card p-4 text-sm wrap-anywhere sm:p-6">
           <Dialog.Title className="text-lg font-semibold">
-            {expiring ? 'Expire silence?' : current ? 'Edit silence' : 'New silence'}
+            {expiring ? t('Expire silence?', 'Завершить заглушение?') : current ? t('Edit silence', 'Изменить заглушение') : t('New silence', 'Новое заглушение')}
           </Dialog.Title>
           <Dialog.Description className="mt-1 mb-4 text-muted-foreground">
-            {expiring ? 'This ends suppression immediately and cannot be undone. Times are in UTC.'
-              : 'Mute notifications for alerts that match all of these conditions.'}
+            {expiring ? t('This ends suppression immediately and cannot be undone.',
+              'Заглушение завершится сразу. Отменить это действие нельзя.')
+              : t('Mute notifications for alerts that match all of these conditions.', 'Заглушить уведомления об алертах, которые соответствуют всем условиям.')}
           </Dialog.Description>
           <form onSubmit={event => { event.preventDefault(); write.mutate() }}>
             <fieldset disabled={write.isPending} className="grid min-w-0 gap-4">
               {action.kind === 'expire' ? <Summary silence={action.silence} /> : (
                 <>
                   <div className="min-w-0 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="font-medium">Matchers</h3>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-medium">{t('Matchers', 'Условия')}</h3>
                       <Button variant="outline" disabled={matchers.length >= 16}
                         onClick={() => setMatchers([...matchers, { name: '', op: '=', value: '' }])}>
-                        <Plus /> Add matcher
+                        <Plus /> {t('Add matcher', 'Добавить условие')}
                       </Button>
                     </div>
                     {matchers.map((matcher, i) => (
                       <div key={i} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 font-mono sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.5fr)_auto]">
-                        <Input aria-label={`Label name ${i + 1}`} required placeholder="Label" value={matcher.name}
+                        <Input aria-label={t(`Label name ${i + 1}`, `Имя метки ${i + 1}`)} required placeholder={t('Label', 'Метка')} value={matcher.name}
                           onChange={event => update(i, { name: event.target.value })} />
-                        <select aria-label={`Operator ${i + 1}`} className={select} value={matcher.op}
-                          onChange={event => update(i, { op: event.target.value as Matcher['op'] })}>
-                          {['=', '!=', '=~', '!~'].map(op => <option key={op}>{op}</option>)}
-                        </select>
-                        <Input aria-label={`Value ${i + 1}`} className="col-span-3 row-start-2 sm:col-span-1 sm:row-auto"
-                          placeholder={matcher.op.endsWith('~') ? 'Regular expression' : 'Value'} value={matcher.value}
+                        <Dropdown label={t(`Operator ${i + 1}`, `Оператор ${i + 1}`)} className={select} value={matcher.op}
+                          onChange={op => update(i, { op: op as Matcher['op'] })}
+                          options={['=', '!=', '=~', '!~'].map(op => [op, op])} />
+                        <Input aria-label={t(`Value ${i + 1}`, `Значение ${i + 1}`)} className="col-span-3 row-start-2 sm:col-span-1 sm:row-auto"
+                          placeholder={matcher.op.endsWith('~') ? t('Regular expression', 'Регулярное выражение') : t('Value', 'Значение')} value={matcher.value}
                           onChange={event => update(i, { value: event.target.value })} />
-                        <Button variant="ghost" size="icon" aria-label={`Remove matcher ${i + 1}`}
+                        <Button variant="ghost" size="icon" aria-label={t(`Remove matcher ${i + 1}`, `Удалить условие ${i + 1}`)}
                           disabled={matchers.length === 1} onClick={() => setMatchers(matchers.filter((_, n) => n !== i))}>
                           <X />
                         </Button>
@@ -207,23 +214,26 @@ function SilenceDialog({ action, close, saved }: {
                     ))}
                   </div>
                   <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-                    <label className="grid min-w-0 gap-1">Start (UTC)
-                      <Input type="datetime-local" step="1" required value={startsAt} onChange={event => setStartsAt(event.target.value)} />
+                    <label className="grid min-w-0 gap-1">{t('Start', 'Начало')} ({zoneLabel})
+                      <DateTimeField name="startsAt" required value={startsAt} onValueChange={setStartsAt} className={`${select} min-w-0 w-full`} />
                     </label>
-                    <label className="grid min-w-0 gap-1">End (UTC)
-                      <Input type="datetime-local" step="1" required value={endsAt} onChange={event => setEndsAt(event.target.value)} />
+                    <label className="grid min-w-0 gap-1">{t('End', 'Конец')} ({zoneLabel})
+                      <DateTimeField name="endsAt" required value={endsAt} onValueChange={setEndsAt} className={`${select} min-w-0 w-full`} />
                     </label>
                   </div>
-                  <label className="grid grid-cols-1 gap-1">Comment
+                  <label className="grid grid-cols-1 gap-1">{t('Comment', 'Комментарий')}
                     <textarea required rows={2} className="rounded-md border border-input bg-background px-3 py-2"
-                      placeholder="Why are notifications being muted?" value={comment} onChange={event => setComment(event.target.value)} />
+                      placeholder={t('Why are notifications being muted?', 'Почему нужно заглушить уведомления?')} value={comment} onChange={event => setComment(event.target.value)} />
                   </label>
                 </>
               )}
-              {write.error && <p role="alert" className="text-destructive">{write.error.message}</p>}
+              {write.error && <p role="alert" className="text-destructive">
+                {write.error instanceof SilenceError ? t(write.error.message, write.error.russian) : errorText(write.error, t)}
+              </p>}
               <div className="flex flex-wrap justify-end gap-2">
-                <Button variant="outline" onClick={close}>Cancel</Button>
-                <Button type="submit">{expiring ? 'Expire silence' : current ? 'Save changes' : 'Create silence'}</Button>
+                <Button variant="outline" onClick={close}>{t('Cancel', 'Отмена')}</Button>
+                <Button type="submit">{expiring ? t('Expire silence', 'Завершить заглушение')
+                  : current ? t('Save changes', 'Сохранить изменения') : t('Create silence', 'Создать заглушение')}</Button>
               </div>
             </fieldset>
           </form>
@@ -233,9 +243,24 @@ function SilenceDialog({ action, close, saved }: {
   )
 }
 
+function weekday(day: string, t: Translate) {
+  switch (day) {
+    case 'monday': return t('monday', 'пн')
+    case 'tuesday': return t('tuesday', 'вт')
+    case 'wednesday': return t('wednesday', 'ср')
+    case 'thursday': return t('thursday', 'чт')
+    case 'friday': return t('friday', 'пт')
+    case 'saturday': return t('saturday', 'сб')
+    case 'sunday': return t('sunday', 'вс')
+    default: return day
+  }
+}
+
 export default function Silences() {
+  const t = useT()
   const suppression = useSuppression()
   const policy = suppression.data?.policy
+  const muted = Object.keys(suppression.data?.muted ?? {}).length
   const client = useQueryClient()
   const [params, setParams] = useSearchParams()
   const alertname = params.get('alertname')
@@ -272,39 +297,42 @@ export default function Silences() {
 
   return (
     <div className="space-y-4">
-      <Heading title="Silences" description="Mute notifications by label. Silence times are in UTC." request={request} />
-      {suppression.error && <p role="alert">Suppression state unavailable.</p>}
-      {suppression.data && !suppression.data.enabled && <p className="text-sm text-muted-foreground">Notification planning is disabled.</p>}
-      <section aria-label="Silence list" className={`${panel} @container text-xs wrap-anywhere`}>
+      <Heading title={t('Silences', 'Заглушения')} description={t('Mute notifications by label.',
+        'Заглушайте уведомления по меткам.')} request={request} />
+      {suppression.error && <p role="alert">{t('Suppression state unavailable.', 'Данные о подавлении недоступны.')}</p>}
+      {suppression.data && !suppression.data.enabled && <p className="text-sm text-muted-foreground">{t('Notification planning is disabled.', 'Планирование уведомлений отключено.')}</p>}
+      <section aria-label={t('Silence list', 'Список заглушений')} className={`${panel} @container text-xs wrap-anywhere`}>
         <div className="flex flex-wrap items-center gap-2 border-b bg-muted/50 px-3 py-2">
-          <select aria-label="Status" className={select} value={status} onChange={event => setStatus(event.target.value)}>
-            <option value="">All statuses</option>
-            <option value="active">Active</option>
-            <option value="pending">Pending</option>
-            <option value="expired">Expired</option>
-          </select>
-          <Input type="search" aria-label="Filter silences" placeholder="Filter by matcher, comment, actor or ID"
+          <Dropdown label={t('Status', 'Статус')} className={select} value={status} onChange={setStatus}
+            options={[['', t('All statuses', 'Все статусы')], ['active', t('Active', 'Активные')],
+              ['pending', t('Pending', 'Запланированные')], ['expired', t('Expired', 'Завершённые')]]} />
+          <Input type="search" aria-label={t('Filter silences', 'Фильтр заглушений')} placeholder={t('Filter by matcher, comment, actor or ID', 'Условие, комментарий, автор или ID')}
             className="min-w-0 flex-[1_1_18rem] bg-card" value={filter} onChange={event => setFilter(event.target.value)} />
           {writable ? (
-            <Button onClick={() => setAction({ kind: 'create', alertname: '' })}><Plus /> New silence</Button>
-          ) : request.data && <span className="text-muted-foreground">Read only · Silence writes are disabled.</span>}
+            <Button onClick={() => setAction({ kind: 'create', alertname: '' })}><Plus /> {t('New silence', 'Новое заглушение')}</Button>
+          ) : request.data && <span className="text-muted-foreground">{t('Read only · Silence writes are disabled.', 'Только чтение · Изменение заглушений отключено.')}</span>}
         </div>
         <ul className="divide-y">
           {rows.map(item => <SilenceRow key={item.id} silence={item} writable={writable} open={setAction} />)}
         </ul>
       </section>
       {(request.error || !rows.length) && (
-        <Feedback request={request} empty={query || status ? 'No matching silences. Try clearing the filters.' : 'No silences yet.'} />
+        <Feedback request={request} empty={query || status ? t('No matching silences. Try clearing the filters.', 'Нет подходящих заглушений. Попробуйте сбросить фильтры.')
+          : t('No silences yet.', 'Заглушений пока нет.')} />
       )}
       {policy && <section className={`${panel} divide-y text-sm wrap-anywhere`}>
-        <h2 className="bg-muted/50 px-3 py-2 font-semibold">Inhibition & schedules · {Object.keys(suppression.data!.muted).length} muted</h2>
+        <h2 className="bg-muted/50 px-3 py-2 font-semibold">
+          {t(`Inhibition & schedules · ${muted} muted`, `Правила подавления и расписания · Подавлено: ${muted}`)}
+        </h2>
         {policy.inhibitRules?.map(rule => <div key={rule.name} className="space-y-1 p-3">
           <strong>{rule.name}</strong>
-          <p className="text-xs"><code>{rule.sourceMatchers.map(expression).join(', ')}</code> inhibits <code>{rule.targetMatchers.map(expression).join(', ')}</code> within the same source{rule.equal?.length ? ` and matching ${rule.equal.join(', ')}` : ''}.</p>
+          <p className="text-xs"><code>{rule.sourceMatchers.map(expression).join(', ')}</code> {t('inhibits', 'подавляет')} <code>{rule.targetMatchers.map(expression).join(', ')}</code> {t('within the same source', 'в пределах одного источника')}
+            {rule.equal?.length ? t(` and matching ${rule.equal.join(', ')}`, ` при совпадении меток: ${rule.equal.join(', ')}`) : ''}.</p>
         </div>)}
         {policy.schedules?.map(s => <div key={s.name} className="space-y-1 p-3">
-          <strong>{s.name}</strong> · {s.mode} {s.repeatInterval}
-          <p className="text-xs">{s.weekdays?.join(', ') || 'Every day'} · {s.start}–{s.end} {s.location}</p>
+          <strong>{s.name}</strong> · {s.mode === 'mute' ? t('mute', 'заглушение')
+            : s.mode === 'active' ? t('active', 'активное окно') : t('repeat', 'повтор')} {s.repeatInterval}
+          <p className="text-xs">{s.weekdays?.map(day => weekday(day, t)).join(', ') || t('Every day', 'Ежедневно')} · {s.start}–{s.end} {s.location}</p>
           <code className="text-xs">{s.matchers.map(expression).join(', ')}</code>
         </div>)}
       </section>}

@@ -23,10 +23,13 @@ type Config struct {
 	APIVersion      string        `yaml:"apiVersion"`
 	Kind            string        `yaml:"kind"`
 	Server          struct {
-		Listen         string `yaml:"listen"`
-		InternalListen string `yaml:"internal_listen"`
+		Listen             string `yaml:"listen"`
+		InternalListen     string `yaml:"internal_listen"`
+		AlertmanagerIngest bool   `yaml:"alertmanager_ingest"`
 	} `yaml:"server"`
 	Auth          Auth           `yaml:"auth"`
+	OIDC          *OIDC          `yaml:"oidc"`
+	Roles         []Role         `yaml:"roles"`
 	Storage       Storage        `yaml:"storage"`
 	Sources       []Source       `yaml:"sources"`
 	Retention     Retention      `yaml:"retention"`
@@ -34,6 +37,7 @@ type Config struct {
 	Notifications *Notifications `yaml:"notifications"`
 	Companion     *Companion     `yaml:"companion"`
 	Gateway       *Gateway       `yaml:"gateway"`
+	Cluster       *Cluster       `yaml:"cluster"`
 }
 
 type Gateway struct {
@@ -57,12 +61,13 @@ type Companion struct {
 }
 
 type Notifications struct {
-	SuppressionFile string        `yaml:"suppression_file"`
-	ReceiversFile   string        `yaml:"receivers_file"`
-	ExternalURL     string        `yaml:"external_url"`
-	MinInterval     time.Duration `yaml:"min_interval"`
-	PolicyFile      string        `yaml:"policy_file"`
-	Mode            string        `yaml:"mode"`
+	SuppressionFile   string                   `yaml:"suppression_file"`
+	ReceiversFile     string                   `yaml:"receivers_file"`
+	ExternalURL       string                   `yaml:"external_url"`
+	MinInterval       time.Duration            `yaml:"min_interval"`
+	ReceiverIntervals map[string]time.Duration `yaml:"receiver_intervals"`
+	PolicyFile        string                   `yaml:"policy_file"`
+	Mode              string                   `yaml:"mode"`
 }
 
 type Incidents struct {
@@ -149,8 +154,9 @@ func parse(data []byte) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	var internalListen string
 	if cfg.Server.InternalListen != "" {
-		internalListen, err := validateListen(cfg.Server.InternalListen, "server.internal_listen")
+		internalListen, err = validateListen(cfg.Server.InternalListen, "server.internal_listen")
 		if err != nil {
 			return Config{}, err
 		}
@@ -167,6 +173,11 @@ func parse(data []byte) (Config, error) {
 	if err := cfg.Storage.validate(); err != nil {
 		return Config{}, err
 	}
+	if cfg.Cluster != nil {
+		if err := cfg.validateCluster(listen, internalListen); err != nil {
+			return Config{}, err
+		}
+	}
 	if err := cfg.Retention.validate(); err != nil {
 		return Config{}, err
 	}
@@ -177,6 +188,9 @@ func parse(data []byte) (Config, error) {
 		return Config{}, errors.New("auth.ingest and legacy sources cannot both be configured")
 	}
 	if err := cfg.Auth.validate(); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.validateAccess(); err != nil {
 		return Config{}, err
 	}
 	if c := cfg.Companion; c != nil {
@@ -240,7 +254,7 @@ func parse(data []byte) (Config, error) {
 		}
 		switch n.Mode {
 		case "shadow", "test":
-			if n.ReceiversFile != "" || n.ExternalURL != "" || n.MinInterval != 0 {
+			if n.ReceiversFile != "" || n.ExternalURL != "" || n.MinInterval != 0 || n.ReceiverIntervals != nil {
 				return Config{}, errors.New("receiver settings require live mode")
 			}
 		case "live":
@@ -252,6 +266,11 @@ func parse(data []byte) (Config, error) {
 			}
 			if n.MinInterval < time.Millisecond || n.MinInterval > 5*time.Second {
 				return Config{}, errors.New("notifications.min_interval must be between 1ms and 5s")
+			}
+			for name, interval := range n.ReceiverIntervals {
+				if interval < time.Millisecond || interval > 5*time.Second {
+					return Config{}, fmt.Errorf("notifications.receiver_intervals[%q] must be between 1ms and 5s", name)
+				}
 			}
 		default:
 			return Config{}, errors.New("notifications.mode must be shadow, test or live")
@@ -338,41 +357,58 @@ func (s *Storage) validate() error {
 
 func checkNodes(node *yaml.Node, field string) error {
 	schemaField := field
+	if name, ok := strings.CutPrefix(field, "notifications.receiver_intervals."); ok {
+		if strings.TrimSpace(name) == "" || strings.ContainsRune(name, 0) {
+			return errors.New("notifications.receiver_intervals requires non-empty receiver names")
+		}
+		schemaField = "notifications.min_interval"
+	}
 	if group, ok := strings.CutPrefix(field, "auth."); ok {
 		if _, policyField, ok := strings.Cut(group, "."); ok {
 			schemaField = policyField
+			if policyField == "roles[]" {
+				schemaField = "roleName"
+			}
 		}
 	}
 	switch schemaField {
-	case "sources", "gateway.sources":
+	case "sources", "gateway.sources", "roles", "roles[].subjects", "roles[].groups":
 		if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" {
 			return fmt.Errorf("%s must be a sequence", field)
 		}
 		if len(node.Content) > maxSources {
 			return fmt.Errorf("%s must contain at most %d entries", field, maxSources)
 		}
-	case "retention.redact_annotations":
+	case "retention.redact_annotations", "cluster.peers":
 		if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" {
 			return fmt.Errorf("%s must be a sequence", field)
 		}
-	case "companion.webhook", "gateway.alerts", "gateway.incidents":
+	case "server.alertmanager_ingest", "companion.webhook", "gateway.alerts", "gateway.incidents":
 		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!bool" {
 			return fmt.Errorf("%s must be a boolean", field)
 		}
-	case "gateway", "companion", "notifications", "incidents", "storage", "storage.state", "storage.history", "sources[]", "retention",
-		"auth", "auth.default", "auth.ingest", "auth.api", "auth.ui", "auth.metrics", "auth.probes", "auth.silences":
+	case "cluster", "gateway", "companion", "notifications", "notifications.receiver_intervals", "incidents", "storage", "storage.state", "storage.history", "sources[]", "retention",
+		"auth", "auth.default", "auth.ingest", "auth.api", "auth.ui", "auth.metrics", "auth.probes", "auth.silences", "auth.audit", "oidc", "roles[]":
 		if node.Kind != yaml.MappingNode || node.ShortTag() != "!!map" {
 			return fmt.Errorf("%s must be a mapping", field)
 		}
 	case "event_stale_after", "notifications.suppression_file", "notifications.policy_file", "notifications.mode", "notifications.receivers_file", "notifications.external_url", "notifications.min_interval", "incidents.policy_file", "incidents.wait", "incidents.stable_for", "incidents.flap_window",
 		"companion.url", "companion.token_file", "companion.source_id", "companion.interval", "companion.missing_grace",
 		"gateway.url", "gateway.token_file", "gateway.sources[]", "gateway.interval", "gateway.lease",
+		"cluster.mode", "cluster.name", "cluster.node", "cluster.bind", "cluster.advertise", "cluster.peers[]", "cluster.key_file", "cluster.peer_timeout",
 		"storage.state.driver", "storage.state.path", "storage.state.dsn_file",
 		"storage.history.driver", "storage.history.path", "storage.history.dsn_file",
-		"sources[].id", "sources[].token_file", "server.internal_listen", "type", "users_file", "source_id":
+		"oidc.issuer", "oidc.client_id", "oidc.client_secret_file", "oidc.redirect_url", "oidc.session_ttl",
+		"roleName", "roles[].name", "roles[].subjects[]", "roles[].groups[]", "sources[].id", "sources[].token_file", "server.internal_listen", "type", "users_file", "source_id":
 		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" ||
 			strings.TrimSpace(node.Value) == "" || strings.ContainsRune(node.Value, 0) {
 			return fmt.Errorf("%s must be a non-empty string", field)
+		}
+		if field == "cluster.peer_timeout" {
+			d, err := time.ParseDuration(node.Value)
+			if err != nil || d < time.Second || d > 10*time.Second {
+				return errors.New("cluster.peer_timeout must be between 1s and 10s")
+			}
 		}
 	case "retention.redact_annotations[]":
 		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" {

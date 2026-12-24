@@ -1,0 +1,97 @@
+{{- $sqlite := eq .Values.storage.driver "sqlite" -}}
+{{- if not (or $sqlite (eq .Values.storage.driver "postgres")) -}}
+{{- fail "storage.driver must be sqlite or postgres" -}}
+{{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString .Values.replicaCount)) -}}
+{{- fail "replicaCount must be a positive integer" -}}
+{{- end -}}
+{{- if and $sqlite (ne (int .Values.replicaCount) 1) -}}
+{{- fail "sqlite requires replicaCount=1" -}}
+{{- end -}}
+{{- if and (not $sqlite) (not (trim .Values.existingSecret)) -}}
+{{- fail "postgres requires existingSecret" -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "alertforge.name" . }}
+  labels:
+    {{- include "alertforge.selector" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  {{- if $sqlite }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "alertforge.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "alertforge.selector" . | nindent 8 }}
+      {{- if .Values.monitoring.podAnnotations }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "9093"
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: alertforge
+          image: {{ printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - serve
+            - --config
+            - {{ if .Values.existingSecret }}/run/secrets/alertforge.yaml{{ else }}/alertforge.yaml{{ end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 9093
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            {{- if $sqlite }}
+            - name: data
+              mountPath: /data
+            {{- end }}
+            {{- if .Values.existingSecret }}
+            - name: config
+              mountPath: /run/secrets
+              readOnly: true
+            {{- end }}
+      volumes:
+        {{- if $sqlite }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default (include "alertforge.name" .) .Values.storage.sqlite.existingClaim | quote }}
+        {{- end }}
+        {{- if .Values.existingSecret }}
+        - name: config
+          secret:
+            secretName: {{ .Values.existingSecret | quote }}
+            defaultMode: 0440
+        {{- end }}

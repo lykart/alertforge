@@ -4,14 +4,17 @@ AlertForge is a standalone alert management engine for Prometheus-compatible
 systems, written in Go. The goal is to turn related alerts into incidents and
 let operators test routing and correlation rules against recorded history.
 
-**Development preview — single instance.** AlertForge accepts
+**Development preview.** Run one instance with SQLite or hybrid storage,
+or multiple instances with [shared PostgreSQL](docs/ha.md) or
+[autonomous SQLite replicas](docs/gossip.md). AlertForge accepts
 Prometheus alert batches, exposes observed lifetimes through a
 [read API](docs/openapi.yaml) and compares rule sets against recorded history.
 Optional [native delivery](docs/notifications.md) uses all 18 receiver types
 from Alertmanager v0.35.1. Delivery is disabled by default.
 
 Start with the [installation and upgrade guide](docs/install.md) for a
-binary archive or image. See the [release notes](CHANGELOG.md) for limits.
+binary archive or image. See [Helm](docs/helm.md) for Kubernetes and
+[release checks](docs/release-gates.md) for supported protocols and gaps.
 
 ## Quick start with Docker Compose
 
@@ -85,7 +88,16 @@ task build
 
 The binary includes a UI at `/ui/` for the operational overview,
 alert history, timelines, replay, rules, correlation, shadow incidents, routing traces, notifications,
-silences, sources and system status. Silence writes require explicit permission.
+silences, events, sources and system status. Silence writes require explicit permission.
+Use **EN / RU** next to the theme control to change the interface language
+without reloading. The console initially follows the browser language
+(Russian or English, with English as fallback). An explicit selection
+is saved in this browser when local storage is available. Alert labels,
+annotations, YAML and server diagnostics retain their original format.
+The globe menu switches between browser time (default) and UTC. This changes
+timestamps and date-time inputs together. Filters and API requests preserve
+the same instants. Enter ambiguous daylight-saving times in UTC. Daily
+event summaries and their date filters always use UTC calendar days.
 For a local trial, add these policies to the
 loopback configuration before starting the server:
 
@@ -133,18 +145,21 @@ requests.
 
 Without `auth` or `sources`, ingestion, UI and reads are disabled and operational endpoints
 are open. An explicit `auth.default` applies to every group except
-silence writes. Each group can specify a complete policy:
+silence writes and audit reads. Each group can specify a complete policy:
 
 | Group | Routes |
 |---|---|
-| `ingest` | `POST /api/v2/alerts` |
-| `api` | `GET /api/v1/alerts`, detail, timeline, incidents, notifications, silences, suppression, sources, system, overview and replay; temporary `POST /api/v1/rules/*`, `POST /api/v1/correlation` and `POST /api/v1/routing/trace` simulations |
+| `ingest` | `POST /api/v2/alerts`, `POST /api/v1/events` and the optional Companion webhook |
+| `api` | `GET /api/v2/alerts`, `GET /api/v2/receivers`, `GET /api/v1/alerts`, detail, timeline, incidents, notifications, silences, suppression, sources, system, overview and replay; temporary `POST /api/v1/rules/*`, `POST /api/v1/correlation` and `POST /api/v1/routing/trace` simulations |
 | `silences` | Create, edit and expire silences. Disabled unless explicitly configured. |
+| `audit` | `GET /api/v1/audit` and the System audit log. Disabled unless explicitly configured. |
 | `ui` | `GET /ui/` and its assets |
 | `metrics` | `GET /metrics` |
 | `probes` | `GET /healthz`, `GET /readyz` |
 
-For `ui`, set `basic` or `none`. If the default is Bearer, override `ui`
+For `ui`, set `basic`, `none` or [OIDC with roles](docs/access.md).
+See [offline transfer](docs/transfer.md) for verified SQLite ↔ PostgreSQL moves.
+If the default is Bearer, override `ui`
 explicitly for browser navigation: browsers cannot attach a custom Bearer
 header on first load. Serving the shell never grants read access by itself.
 Protect `api` independently. System status reports storage health, sizes,
@@ -200,7 +215,7 @@ that address**. The read API and UI stay on `listen` when enabled. Without an
 internal listener, all routes use `listen`. Restrict access to the
 internal port at the network layer. `none` works in any environment and
 uses a fixed source (`anonymous` by default), ignoring claimed identities.
-`auth.default: {type: none}` opens all groups except silence writes.
+`auth.default: {type: none}` opens all groups except silence writes and audit reads.
 
 ### Ingestion
 
@@ -242,16 +257,37 @@ Send an uncompressed JSON array, for example:
 Send RFC 3339 `startsAt` and `endsAt` when available. A future end renews
 a firing alert; an absent end gives it a five-minute lease. See the
 [ingestion contract](docs/adr/0007-ingestion.md) for missing starts.
-`generatorURL` is accepted but not retained. Unknown fields, duplicate
+Active State retains HTTP(S) `generatorURL` links, excluding userinfo and
+recognized credential parameters. Never send secrets in links. Links are
+omitted from journal snapshots. Unknown fields, duplicate
 keys and grouped Alertmanager webhooks are rejected.
 
 Limits: 2 MiB per request, 1–1,000 alerts, up to 128 labels and 128
 annotations per alert, 256 bytes per key and 16 KiB per value.
-The whole batch succeeds (`204`) or fails. Check credentials (`401`),
+By default the whole batch succeeds (`204`) or fails. Check credentials (`401`),
 payload (`400`), size (`413`) or media type (`415`) before resending.
 Retry `503` with backoff.
 
+Set `server.alertmanager_ingest: true` to opt into the Alertmanager response
+contract on `POST /api/v2/alerts`. Successful requests, including `[]`,
+return 200. Empty label values are removed. A 400 for an empty label set
+or invalid period can accompany a commit of the other valid alerts.
+Malformed JSON and structural errors still reject the whole request.
+
 ### Read API
+
+`GET /api/v2/status` returns process and build metadata. `GET /api/v2/alerts/groups`
+lists selected routing groups. `GET /api/v2/silences` and
+`GET /api/v2/silence/{id}` read current local silences. Creating or updating
+via `POST /api/v2/silences` and expiring via `DELETE /api/v2/silence/{id}`
+require explicit `auth.silences` permission.
+
+`GET /api/v2/alerts` reads active direct State leases, including the latest
+heartbeat. Filter by repeated `filter` expressions, `receiver` (anchored regex),
+`receiver_matchers`, `active`, `silenced` and `inhibited`. Alerts are processed
+at commit, so `unprocessed` has no effect. `GET /api/v2/receivers` lists
+configured names and public labels without integration settings. These reads
+use the public listener and `auth.api`. See [compatibility limits](docs/alertmanager-compatibility.md).
 
 Configure `auth.api` to grant read access to all sources. With no `api`
 or `default` policy, read routes return 404. To grant a reader access

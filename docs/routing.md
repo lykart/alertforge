@@ -47,7 +47,7 @@ incidents are isolated by incident ID.
 | `group_wait` | `30s` | Delay from the first selected subject to `open`. A group that empties first is cancelled. |
 | `group_interval` | `5m` | Minimum time after the last primary notification before a changed group can emit `update` or `resolved`. |
 | `repeat_interval` | `4h` | Repeat an unchanged group after this interval. Must be at least `group_interval`. |
-| `send_resolved` | `true` | When a previously opened group empties, notify each previously reached receiver once. |
+| `send_resolved` | `true` | Include resolved members in live primary updates and notify previously reached receivers when the group empties. Integration settings also apply. |
 | `escalations` | `[]` | Up to five `{after: 5m, receiver: lead}` steps with increasing delays from opening. Each fires once while nonempty. |
 
 Use Go durations. Wait is 0–24h, group interval 1s–24h, and repeats and

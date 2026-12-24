@@ -141,6 +141,15 @@ func (r *InhibitRule) compile() error {
 	return nil
 }
 
+func (p *Policy) CanInhibit(labels map[string]string) bool {
+	for i := range p.InhibitRules {
+		if p.InhibitRules[i].source.Matches(labels) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Policy) Evaluate(at time.Time, subjects []Subject) (map[string]Effect, time.Time) {
 	effects := make(map[string]Effect, len(subjects))
 	var next time.Time

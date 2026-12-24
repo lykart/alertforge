@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -15,6 +16,9 @@ type Policy struct {
 	Provider
 	Challenge string
 	checks    chan struct{}
+	kind      string
+	roles     []config.Role
+	oidc      *OIDC
 }
 
 // Authorize returns zero on success or the HTTP status to send on failure.
@@ -27,16 +31,50 @@ func (p *Policy) Authorize(r *http.Request) (Principal, int) {
 			return Principal{}, http.StatusServiceUnavailable
 		}
 	}
-	principal, ok := p.Authenticate(r)
+	var principal Principal
+	var groups []string
+	var ok bool
+	if p.oidc != nil {
+		principal.Subject, groups, ok = p.oidc.Identity(r)
+	} else {
+		principal, ok = p.Authenticate(r)
+	}
 	if !ok {
 		return Principal{}, http.StatusUnauthorized
+	}
+	if !p.allowed(principal.Subject, groups) {
+		return Principal{}, http.StatusForbidden
 	}
 	return principal, 0
 }
 
-type Policies struct {
-	Ingest, API, Silences, UI, Metrics, Probes *Policy
+func (p *Policy) allowed(subject string, groups []string) bool {
+	if len(p.roles) == 0 {
+		return p.kind != "oidc"
+	}
+	for _, role := range p.roles {
+		for _, id := range role.Subjects {
+			if id == p.kind+":"+subject {
+				return true
+			}
+		}
+		for _, name := range role.Groups {
+			for _, group := range groups {
+				if group == name {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
+
+type Policies struct {
+	Ingest, API, Silences, UI, Metrics, Probes, Audit *Policy
+	OIDC                                              *OIDC
+}
+
+func (p *Policy) Restricted() bool { return len(p.roles) > 0 }
 
 type anonymous string
 
@@ -45,15 +83,50 @@ func (a anonymous) Authenticate(*http.Request) (Principal, bool) {
 }
 
 func LoadPolicies(cfg config.Config) (Policies, error) {
+	return LoadPoliciesContext(context.Background(), cfg)
+}
+
+func LoadPoliciesContext(ctx context.Context, cfg config.Config) (Policies, error) {
 	a := cfg.Auth
 	if len(cfg.Sources) != 0 {
 		a.Ingest = &config.Policy{Type: "bearer", Sources: cfg.Sources}
 	}
 	var policies Policies
+	if cfg.OIDC != nil {
+		o, err := NewOIDC(ctx, *cfg.OIDC)
+		if err != nil {
+			return Policies{}, err
+		}
+		policies.OIDC = o
+	}
+	load := func(spec config.Policy) (*Policy, error) {
+		p := &Policy{oidc: policies.OIDC, Challenge: "OIDC"}
+		if spec.Type != "oidc" {
+			var err error
+			p, err = loadPolicy(spec)
+			if err != nil {
+				return nil, err
+			}
+		} else if policies.OIDC == nil {
+			return nil, fmt.Errorf("OIDC is not configured")
+		}
+		p.kind = spec.Type
+		for _, name := range spec.Roles {
+			for _, role := range cfg.Roles {
+				if role.Name == name {
+					p.roles = append(p.roles, role)
+				}
+			}
+		}
+		if len(p.roles) != len(spec.Roles) {
+			return nil, fmt.Errorf("unknown role")
+		}
+		return p, nil
+	}
 	var fallback *Policy
 	if a.Default != nil {
 		var err error
-		fallback, err = loadPolicy(*a.Default)
+		fallback, err = load(*a.Default)
 		if err != nil {
 			return Policies{}, fmt.Errorf("auth.default: %w", err)
 		}
@@ -73,7 +146,7 @@ func LoadPolicies(cfg config.Config) (Policies, error) {
 			*group.target = fallback
 			continue
 		}
-		p, err := loadPolicy(*group.spec)
+		p, err := load(*group.spec)
 		if err != nil {
 			return Policies{}, fmt.Errorf("auth.%s: %w", group.name, err)
 		}
@@ -82,15 +155,24 @@ func LoadPolicies(cfg config.Config) (Policies, error) {
 	if policies.API != policies.Ingest && sharesBearerToken(policies.API, policies.Ingest) {
 		return Policies{}, fmt.Errorf("auth.api and effective auth.ingest must not share bearer tokens unless both inherit auth.default")
 	}
-	if a.Silences != nil {
-		p, err := loadPolicy(*a.Silences)
+	for _, admin := range []struct {
+		name   string
+		spec   *config.Policy
+		target **Policy
+	}{
+		{"silences", a.Silences, &policies.Silences}, {"audit", a.Audit, &policies.Audit},
+	} {
+		if admin.spec == nil {
+			continue
+		}
+		p, err := load(*admin.spec)
 		if err != nil {
-			return Policies{}, fmt.Errorf("auth.silences: %w", err)
+			return Policies{}, fmt.Errorf("auth.%s: %w", admin.name, err)
 		}
 		if sharesBearerToken(p, policies.Ingest) {
-			return Policies{}, fmt.Errorf("auth.silences and effective auth.ingest must not share bearer tokens")
+			return Policies{}, fmt.Errorf("auth.%s and effective auth.ingest must not share bearer tokens", admin.name)
 		}
-		policies.Silences = p
+		*admin.target = p
 	}
 	return policies, nil
 }

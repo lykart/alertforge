@@ -71,6 +71,9 @@ func firstObservation(o Observation) Result {
 		Annotations: maps.Clone(o.Annotations),
 		Revision:    1,
 	}
+	if o.Status == Firing {
+		current.GeneratorURL = o.GeneratorURL
+	}
 	return Result{Current: current, Change: change}
 }
 
@@ -89,9 +92,11 @@ func renew(next Occurrence, o Observation) Result {
 		next.EndsAt = time.Time{}
 		change = Restored
 	}
-	if change == Renewed && o.ObservedAt.Equal(next.LastSeenAt) && o.ValidUntil.Equal(next.ValidUntil) {
+	if change == Renewed && o.ObservedAt.Equal(next.LastSeenAt) && o.ValidUntil.Equal(next.ValidUntil) &&
+		o.GeneratorURL == next.GeneratorURL {
 		return Result{Current: next, Change: Unchanged}
 	}
+	next.GeneratorURL = o.GeneratorURL
 	next.LastSeenAt = o.ObservedAt
 	next.ValidUntil = o.ValidUntil
 	next.Revision++
@@ -108,6 +113,7 @@ func Expire(current Occurrence, now time.Time) (Occurrence, bool) {
 }
 
 func (o *Occurrence) close(status Status, at time.Time) {
+	o.GeneratorURL = ""
 	o.Status = status
 	o.EndsAt = at
 	o.ValidUntil = time.Time{}

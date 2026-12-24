@@ -81,6 +81,10 @@
   ::selection { @apply bg-primary text-primary-foreground; }
 }
 
+@layer components {
+  [role="dialog"] { @apply rounded-md border bg-card text-foreground shadow-md; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation: none !important;

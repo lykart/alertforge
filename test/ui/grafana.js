@@ -5,6 +5,15 @@ const base = `http://127.0.0.1:${process.env.GRAFANA_PORT || 3300}`;
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1900 } });
+  const proxy = `${base}/api/datasources/proxy/uid/alertforge-am/api/v2`;
+  for (const resource of ["status", "alerts", "alerts/groups", "receivers", "silences"]) {
+    const response = await page.request.get(`${proxy}/${resource}`);
+    assert.equal(response.status(), 200, `Alertmanager ${resource}`);
+    const data = await response.json();
+    if (resource === "status") assert.ok(data.versionInfo.version);
+    else assert.ok(Array.isArray(data));
+    if (resource === "alerts") assert.ok(data.some(row => row.labels.alertname === "AlertForgeDemo"));
+  }
   const series = new Set();
   const tables = new Set();
   page.on("response", async response => {

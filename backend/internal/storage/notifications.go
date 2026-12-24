@@ -30,6 +30,27 @@ func saveNotifications(ctx context.Context, q *db.Queries, b notification.Batch)
 			return err
 		}
 	} else {
+		for group, stale := range b.Prune {
+			rows, err := q.ActiveGroupNotifications(ctx, group)
+			if err != nil {
+				return err
+			}
+			for _, raw := range rows {
+				var j notification.Job
+				if err := json.Unmarshal([]byte(raw), &j); err != nil {
+					return err
+				}
+				changed, err := j.Prune(stale, b.At)
+				if err != nil {
+					return err
+				}
+				if changed {
+					if err := updateNotification(ctx, q, j); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		for _, group := range b.Invalidate {
 			if err := q.InvalidateNotifications(ctx, db.InvalidateNotificationsParams{
 				UpdatedNs: b.At.UnixNano(), GroupID: group,
@@ -125,7 +146,7 @@ func (s *Store) Claim(ctx context.Context, now time.Time, lease time.Duration) (
 			}
 		}
 		for {
-			row, err := q.DueNotification(ctx, now.UnixNano())
+			snapshot, err := q.DueNotification(ctx, now.UnixNano(), s.stateDir != "")
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
@@ -133,7 +154,7 @@ func (s *Store) Claim(ctx context.Context, now time.Time, lease time.Duration) (
 				return err
 			}
 			var j notification.Job
-			if err := json.Unmarshal([]byte(row.Snapshot), &j); err != nil {
+			if err := json.Unmarshal([]byte(snapshot), &j); err != nil {
 				return err
 			}
 			j.UpdatedAt = now.UTC()
@@ -162,6 +183,9 @@ func (s *Store) Claim(ctx context.Context, now time.Time, lease time.Duration) (
 
 // Recheck after rate limiting: resolution may have invalidated the lease.
 func (s *Store) Current(ctx context.Context, j notification.Job, now time.Time) (bool, error) {
+	if err := checkLeader(ctx, s.state); err != nil {
+		return false, err
+	}
 	if !j.DueAt.After(now) || j.Attempts < 1 || j.Attempts > notification.MaxAttempts {
 		return false, nil
 	}

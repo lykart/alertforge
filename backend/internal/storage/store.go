@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -27,6 +28,9 @@ type Config struct {
 }
 
 type Store struct {
+	ingest          ingestGroup
+	gossipIncidents bool
+	leading         atomic.Bool
 	companionSource string
 	planner         NotificationPlanner
 	state, history  *sql.DB
@@ -100,6 +104,9 @@ func transaction(ctx context.Context, pool *sql.DB, fn func(*db.Queries) error) 
 		if _, err := tx.ExecContext(ctx, "SELECT singleton FROM storage_meta WHERE singleton = 1 FOR UPDATE"); err != nil {
 			return err
 		}
+		if err := checkLeader(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := fn(db.New(tx)); err != nil {
 		return err
@@ -111,46 +118,69 @@ func (s *Store) Apply(ctx context.Context, batch []Input) error {
 	if len(batch) == 0 || len(batch) > maxBatch {
 		return errors.New("expected 1 to 1000 observations")
 	}
-	return transaction(ctx, s.state, func(q *db.Queries) error {
+	return transaction(ctx, s.state, s.applyBatch(ctx, batch))
+}
+
+func (s *Store) applyBatch(ctx context.Context, batch []Input) func(*db.Queries) error {
+	return func(q *db.Queries) error {
+		if s.stateDir != "" && len(batch) >= 16 {
+			if err := q.PrepareAlertBatch(ctx, s.state == s.history); err != nil {
+				return err
+			}
+		}
 		var at time.Time
+		var replan bool
+		var added []Entry
 		for i, in := range batch {
 			if s.companionSource != "" && in.SourceID == s.companionSource {
 				return errors.New("reserved companion source")
 			}
-			if err := s.applyOne(ctx, q, in); err != nil {
+			changed, err := s.applyOne(ctx, q, in, &added)
+			if err != nil {
 				return fmt.Errorf("observation %d: %w", i, err)
 			}
+			replan = replan || changed
 			if in.Observation.ObservedAt.After(at) {
 				at = in.Observation.ObservedAt
 			}
 		}
-		return s.planNotifications(ctx, q, at, true)
-	})
+		if len(added) == len(batch) {
+			return s.planAdditions(ctx, q, at, added)
+		}
+		return s.planNotifications(ctx, q, at, replan)
+	}
 }
 
-func (s *Store) applyOne(ctx context.Context, q *db.Queries, in Input) error {
+// A lease extension leaves the old wake-up conservative. A lapsed lease
+// may already have disappeared from the checkpoint before expiry runs.
+func needsReplan(change alert.Change, before, after alert.Occurrence, at time.Time) bool {
+	return change != alert.Renewed || !before.ValidUntil.After(at) ||
+		before.GeneratorURL != after.GeneratorURL || !before.FirstSeenAt.Equal(after.FirstSeenAt)
+}
+
+func (s *Store) applyOne(ctx context.Context, q *db.Queries, in Input, added *[]Entry) (bool, error) {
 	if !utf8.ValidString(in.SourceID) || strings.ContainsRune(in.SourceID, 0) {
-		return errors.New("invalid source ID for history storage")
+		return false, errors.New("invalid source ID for history storage")
 	}
 	for k, v := range in.Labels {
 		if !utf8.ValidString(k) || !utf8.ValidString(v) {
-			return errors.New("invalid UTF-8 in labels")
+			return false, errors.New("invalid UTF-8 in labels")
 		}
 	}
 	for k, v := range in.Observation.Annotations {
 		if !utf8.ValidString(k) || !utf8.ValidString(v) {
-			return errors.New("invalid UTF-8 in annotations")
+			return false, errors.New("invalid UTF-8 in annotations")
 		}
 	}
 	fp, err := alert.NewFingerprint(in.SourceID, in.Labels)
 	if err != nil {
-		return err
+		return false, err
 	}
 	o := in.Observation
 	o.Fingerprint = fp
 	o.Annotations = s.annotations.Filter(fp, o.Annotations)
 	if !validTime(o.StartsAt) || !validTime(o.ObservedAt) || !validTime(o.EndsAt) {
-		return errors.New("time outside Unix nanosecond range")
+		return false, errors.New("time outside Unix nanosecond range")
 	}
 	r, err := latest(ctx, q, fp)
 	var current *alert.Occurrence
@@ -158,48 +188,61 @@ func (s *Store) applyOne(ctx context.Context, q *db.Queries, in Input) error {
 	case errors.Is(err, sql.ErrNoRows):
 		r = Record{SourceID: in.SourceID, Labels: in.Labels}
 	case err != nil:
-		return err
+		return false, err
 	default:
 		r.Occurrence.Annotations = s.annotations.Filter(fp, r.Occurrence.Annotations)
 		current = &r.Occurrence
 	}
 	if in.InferStart && o.StartsAt.IsZero() {
 		if !inferStart(&o, current) {
-			return nil
+			return false, nil
 		}
 	}
 	result, err := alert.Apply(current, o, alert.DefaultResolveTimeout)
 	if err != nil {
-		return err
+		return false, err
 	}
 	at := o.ObservedAt.UTC()
 	switch result.Change {
 	case alert.Unchanged:
-		return nil
+		return false, nil
 	case alert.EarlierPeriod:
 		if o.Status != alert.Resolved {
-			return nil
+			return false, nil
 		}
 		// Defer historical lookup to the destination even when it is offline.
 		late, err := alert.Apply(nil, o, alert.DefaultResolveTimeout)
 		if err != nil {
-			return err
+			return false, err
 		}
 		r.Occurrence = late.Current
 		r.ID = periodID(r.Occurrence)
-		return s.journal(ctx, q, Entry{Kind: "late_resolution", ObservedAt: at, Record: r})
+		return false, s.journal(ctx, q, Entry{Kind: "late_resolution", ObservedAt: at, Record: r})
 	}
 	if result.Previous != nil {
 		r.Occurrence = *result.Previous
 		if err := s.journal(ctx, q, Entry{Kind: string(r.Occurrence.Status), ObservedAt: at, Record: r}); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if result.Current.Revision == 1 {
 		r.ID = periodID(result.Current)
 	}
+	replan := needsReplan(result.Change, r.Occurrence, result.Current, at)
 	r.Occurrence = result.Current
-	return s.save(ctx, q, Entry{Kind: string(result.Change), ObservedAt: at, Record: r})
+	entry := Entry{Kind: string(result.Change), ObservedAt: at, Record: r}
+	return replan, s.saveInput(ctx, q, entry, current == nil, added)
+}
+
+func (s *Store) saveInput(ctx context.Context, q *db.Queries, entry Entry, fresh bool, added *[]Entry) error {
+	if err := s.save(ctx, q, entry); err != nil {
+		return err
+	}
+	if fresh && added != nil && entry.Kind == string(alert.Opened) && s.planner != nil {
+		entry.Sequence = int64(entry.Record.Occurrence.Revision)
+		*added = append(*added, entry)
+	}
+	return nil
 }
 
 // Infer under the writer lock so concurrent senders cannot invent two starts.
@@ -245,6 +288,8 @@ func (s *Store) save(ctx context.Context, q *db.Queries, e Entry) error {
 	if err != nil || e.Kind == string(alert.Renewed) {
 		return err
 	}
+	// Generator links belong only to active state, not the history journal.
+	e.Record.Occurrence.GeneratorURL = ""
 	return s.journal(ctx, q, e)
 }
 

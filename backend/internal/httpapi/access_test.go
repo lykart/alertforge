@@ -19,6 +19,42 @@ import (
 	"github.com/lykart/alertforge/internal/storage"
 )
 
+func TestAdministrativeAccess(t *testing.T) {
+	store, err := storage.Open(t.Context(), storage.Config{SQLitePath: filepath.Join(t.TempDir(), "state.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	cfg := config.Config{Auth: config.Auth{Default: &config.Policy{Type: "none"}}}
+	check := func(path string, want int) {
+		t.Helper()
+		policies, err := auth.LoadPolicies(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := publicHandler(store, policies, "test")
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("Authorization", "Bearer sample-audit")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s got %d expected %d", path, w.Code, want)
+		}
+	}
+	check("/api/v1/audit", http.StatusNotFound)
+	path := filepath.Join(t.TempDir(), "audit")
+	if err := os.WriteFile(path, []byte("sample-audit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Roles = []config.Role{{Name: "review", Subjects: []string{"bearer:other"}}}
+	cfg.Auth.Audit = &config.Policy{Type: "bearer", Sources: []config.Source{{ID: "reviewer", TokenFile: path}}, Roles: []string{"review"}}
+	check("/api/v1/audit", http.StatusForbidden)
+	cfg.Roles[0].Subjects = []string{"bearer:reviewer"}
+	check("/api/v1/audit?limit=1", http.StatusOK)
+	check("/api/v1/audit?before=1&before=2", http.StatusBadRequest)
+	check("/api/v1/audit?limit=101", http.StatusBadRequest)
+}
+
 func TestAccessPolicies(t *testing.T) {
 	dir := t.TempDir()
 	users, token := filepath.Join(dir, "users"), filepath.Join(dir, "token")
@@ -44,7 +80,7 @@ func TestAccessPolicies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return handler(t.Context(), "test", store, p)
+		return handler(t.Context(), "test", store, p, Adapters{})
 	}
 	h := build()
 	check := func(path, method string, want int) {
@@ -117,7 +153,7 @@ func TestInternalListener(t *testing.T) {
 		metric: prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_metric", Help: "Test metric."}),
 		ready:  func(context.Context) error { return nil },
 		apply:  func(context.Context, []storage.Input) error { return nil },
-	}, p)
+	}, p, Adapters{})
 	done := make(chan error, 1)
 	public := publicHandler(testStore{}, auth.Policies{API: testSources(t), UI: testSources(t)}, "test")
 	go func() { done <- serveListeners(ctx, "test", h, public, listeners) }()
