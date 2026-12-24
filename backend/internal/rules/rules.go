@@ -25,8 +25,7 @@ const (
 	maxNodes         = 128
 	maxDepth         = 32
 	maxCost          = 10000
-	maxEntries       = 256
-	maxInputBytes    = 64 << 10
+	maxInputBytes    = (4 << 20) + 1024 // Ingest body plus source and lifecycle metadata.
 )
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
@@ -223,9 +222,6 @@ func (s *Set) EvaluateWhere(ctx context.Context, change history.Change, eligible
 	a := change.Alert
 	size := len(a.SourceID) + len(a.Status) + len(change.Kind)
 	for _, fields := range []map[string]string{a.Labels, a.Annotations} {
-		if len(fields) > maxEntries {
-			return nil, fmt.Errorf("labels and annotations must each contain at most %d entries", maxEntries)
-		}
 		for k, v := range fields {
 			size += len(k) + len(v)
 		}

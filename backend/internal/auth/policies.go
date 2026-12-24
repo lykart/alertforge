@@ -70,8 +70,8 @@ func (p *Policy) allowed(subject string, groups []string) bool {
 }
 
 type Policies struct {
-	Ingest, API, Silences, UI, Metrics, Probes, Audit *Policy
-	OIDC                                              *OIDC
+	Ingest, API, Silences, UI, Metrics, Probes, Audit, Reload *Policy
+	OIDC                                                      *OIDC
 }
 
 func (p *Policy) Restricted() bool { return len(p.roles) > 0 }
@@ -88,6 +88,9 @@ func LoadPolicies(cfg config.Config) (Policies, error) {
 
 func LoadPoliciesContext(ctx context.Context, cfg config.Config) (Policies, error) {
 	a := cfg.Auth
+	if a.Reload != nil && a.Reload.Type == "oidc" {
+		return Policies{}, fmt.Errorf("auth.reload cannot use browser sessions")
+	}
 	if len(cfg.Sources) != 0 {
 		a.Ingest = &config.Policy{Type: "bearer", Sources: cfg.Sources}
 	}
@@ -161,6 +164,7 @@ func LoadPoliciesContext(ctx context.Context, cfg config.Config) (Policies, erro
 		target **Policy
 	}{
 		{"silences", a.Silences, &policies.Silences}, {"audit", a.Audit, &policies.Audit},
+		{"reload", a.Reload, &policies.Reload},
 	} {
 		if admin.spec == nil {
 			continue

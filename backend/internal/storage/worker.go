@@ -13,7 +13,7 @@ import (
 
 func (s *Store) Run(ctx context.Context) {
 	var workers sync.WaitGroup
-	if s.planner != nil {
+	if s.currentPlanner() != nil {
 		workers.Go(func() { s.runNotificationTimers(ctx) })
 	}
 	workers.Go(func() { s.runRetention(ctx) })

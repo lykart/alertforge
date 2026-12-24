@@ -36,6 +36,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/-/healthy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["alertmanagerHealth"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head: operations["alertmanagerHealthHead"];
+        patch?: never;
+        trace?: never;
+    };
+    "/-/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["alertmanagerReady"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head: operations["alertmanagerReadyHead"];
+        patch?: never;
+        trace?: never;
+    };
+    "/-/reload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Reload notification settings when auth.reload is configured. Browser requests are denied. */
+        post: operations["reloadNotifications"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/metrics": {
         parameters: {
             query?: never;
@@ -59,7 +108,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description AlertForge build, process start and public receiver projection. Cluster refers to gossip only. */
+        /** @description AlertForge build, process start and public routing configuration. Cluster refers to gossip only. */
         get: operations["getAlertmanagerStatus"];
         put?: never;
         post?: never;
@@ -149,8 +198,11 @@ export interface paths {
         get: operations["listActiveAlerts"];
         put?: never;
         /**
-         * @description Requires auth.ingest. Atomic nonempty batch by default, at most 2 MiB.
-         *     With server.alertmanager_ingest, an empty array succeeds and valid
+         * @description Requires auth.ingest. Native mode accepts 1–1000 alerts, at most 2 MiB,
+         *     and up to 128 labels and 128 annotations per alert, atomically.
+         *     With server.alertmanager_ingest, up to 10000 alerts and 4 MiB per
+         *     request are allowed, without a separate label or annotation count
+         *     limit. An empty array succeeds and valid
          *     siblings may commit on a 400 validation error. Structural errors reject
          *     the entire batch. Source is assigned by policy. Use stable starts for retries.
          *     Omitted or zero timestamps use the server's lifecycle inference.
@@ -310,6 +362,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the running instance's correlation and routing policies for simulation */
+        get: operations["activePolicies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/suppression": {
         parameters: {
             query?: never;
@@ -392,6 +461,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/correlation/incidents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Current open incident IDs by correlation group ID */
+        get: operations["correlationIncidents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routing/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Simulate both routing policies on the same recorded inputs */
+        post: operations["compareRouting"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/correlation/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Evaluate both correlation policies on one journal snapshot */
+        post: operations["compareCorrelation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/routing/trace": {
         parameters: {
             query?: never;
@@ -419,7 +539,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Latest shadow decisions in descending decision order */
+        /** Latest incident decisions in descending decision order */
         get: operations["listIncidents"];
         put?: never;
         post?: never;
@@ -436,7 +556,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Decision snapshots for a shadow incident, newest first */
+        /** Decision snapshots for an incident, newest first */
         get: operations["incidentDecisions"];
         put?: never;
         post?: never;
@@ -705,6 +825,7 @@ export interface components {
             annotations?: {
                 [key: string]: string;
             };
+            /** @description Up to 256 units. Each exact matcher costs one unit and each regex matcher costs eight. */
             matchers: {
                 name: string;
                 value: string;
@@ -840,7 +961,13 @@ export interface components {
         };
         /** @enum {string} */
         NotificationStatus: "shadow" | "pending" | "sending" | "retry" | "delivered" | "failed" | "obsolete";
+        /**
+         * @description Current native delivery configuration, independent of Gateway and historical job modes.
+         * @enum {string}
+         */
+        NotificationMode: "disabled" | "shadow" | "test" | "live";
         NotificationPage: {
+            notificationMode: components["schemas"]["NotificationMode"];
             data: components["schemas"]["NotificationJob"][];
             next?: number;
         };
@@ -878,6 +1005,63 @@ export interface components {
                 sequence: number;
             }[];
         };
+        CorrelationOverview: {
+            overlap: string;
+            rules: {
+                name: string;
+                match: string;
+                groupBy: string[];
+                window: string;
+                missing: string;
+                crossSource: boolean;
+                aggregates: {
+                    name: string;
+                    function: string;
+                    label: string;
+                }[];
+            }[];
+        };
+        RoutingOverview: {
+            tree: boolean;
+            groupBySource: boolean;
+            routes: {
+                name: string;
+                target: string;
+                match: string;
+                receiver: string;
+                depth: number;
+                groupBy: string[];
+                groupWait: string;
+                groupInterval: string;
+                repeatInterval: string;
+                sendResolved: boolean;
+                continue: boolean;
+                bypass: boolean;
+                muteTimeIntervals: string[];
+                activeTimeIntervals: string[];
+                escalations: {
+                    after: string;
+                    receiver: string;
+                }[];
+            }[];
+        };
+        RoutingComparison: {
+            baseline: components["schemas"]["RoutingTrace"];
+            candidate: components["schemas"]["RoutingTrace"];
+            baselineUnrouted: components["schemas"]["UnroutedAlert"][];
+            candidateUnrouted: components["schemas"]["UnroutedAlert"][];
+        };
+        UnroutedAlert: {
+            id: string;
+            name: string;
+            sourceId: string;
+            /** Format: int64 */
+            sequence: number;
+        };
+        CorrelationComparison: {
+            baseline: components["schemas"]["Correlation"];
+            candidate: components["schemas"]["Correlation"];
+        };
         RoutingTrace: {
             /** Format: date-time */
             from: string;
@@ -909,6 +1093,7 @@ export interface components {
         /** @enum {string} */
         IncidentState: "pending" | "active" | "recovering" | "resolved";
         IncidentPage: {
+            notificationMode: components["schemas"]["NotificationMode"];
             data: components["schemas"]["IncidentDecision"][];
             next?: number;
         };
@@ -1270,6 +1455,14 @@ export interface components {
         Cursor: string;
     };
     requestBodies: {
+        PolicyPair: {
+            content: {
+                "application/json": {
+                    baseline: string;
+                    candidate: string;
+                };
+            };
+        };
         Document: {
             content: {
                 "application/json": {
@@ -1335,6 +1528,176 @@ export interface operations {
             };
             /** @description Shutting down or State unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    alertmanagerHealth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Process is running */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Insufficient privileges */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    alertmanagerHealthHead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Process is running */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Insufficient privileges */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    alertmanagerReady: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description State is available and the process is accepting traffic */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Insufficient privileges */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Shutting down or State unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    alertmanagerReadyHead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description State is available and the process is accepting traffic */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Insufficient privileges */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Shutting down or State unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    reloadNotifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Notification settings applied */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Browser request or insufficient privileges */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description HTTP reload disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Reload rejected; previous settings retained */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1516,6 +1879,27 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Request exceeds 64 KiB or matcher work exceeds 256 units */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unsupported content type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Silence schema validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     getV2Silence: {
@@ -1548,6 +1932,13 @@ export interface operations {
             };
             /** @description Unknown silence or disabled policy */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid silence UUID */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1595,6 +1986,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Invalid silence UUID */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     listActiveGroups: {
@@ -1622,6 +2020,9 @@ export interface operations {
                 content: {
                     "application/json": {
                         labels: {
+                            [key: string]: string;
+                        };
+                        routeLabels: {
                             [key: string]: string;
                         };
                         receiver: components["schemas"]["Receiver"];
@@ -1803,6 +2204,13 @@ export interface operations {
             };
             /** @description Unsupported content type or encoding */
             415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Alertmanager schema validation failed in compatibility mode */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2184,6 +2592,40 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
         };
     };
+    activePolicies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Validated YAML without comments. An empty string indicates a disabled policy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        correlation: string;
+                        routing: string;
+                        correlationOverview?: components["schemas"]["CorrelationOverview"];
+                        routingOverview?: components["schemas"]["RoutingOverview"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     suppressionState: {
         parameters: {
             query?: never;
@@ -2370,6 +2812,130 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             /** @description State unavailable or busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    correlationIncidents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Open incident references, independent of the incident list cursor */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string[];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description State unavailable or busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    compareRouting: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["PolicyPair"];
+        responses: {
+            /** @description Traces and firing occurrences never selected or covered by a routed incident. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutingComparison"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Request */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Expected application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["RuleError"];
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    compareCorrelation: {
+        parameters: {
+            query: {
+                at: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["PolicyPair"];
+        responses: {
+            /** @description Group membership at the same cutoff for each policy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrelationComparison"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Request */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Expected application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["RuleError"];
+            /** @description Unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

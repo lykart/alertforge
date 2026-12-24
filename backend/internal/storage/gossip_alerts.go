@@ -17,21 +17,14 @@ import (
 var errGossipAlert = errors.New("invalid replicated alert")
 
 func validGossipLabels(labels map[string]string) bool {
-	if len(labels) > 128 {
-		return false
-	}
-	for k, v := range labels {
-		if k == "" || len(k) > 256 || len(v) > 16<<10 {
-			return false
-		}
-	}
-	return true
+	_, empty := labels[""]
+	return !empty
 }
 
 func validateGossipAlert(r *Record, at time.Time, compact bool) error {
 	o := r.Occurrence
 	if len(r.SourceID) > 256 || strings.ContainsRune(r.SourceID, 0) || !validGossipLabels(r.Labels) || !validGossipLabels(o.Annotations) ||
-		!validTime(o.StartsAt) || !validTime(o.FirstSeenAt) || !validTime(o.LastSeenAt) || !validTime(o.ValidUntil) || !validTime(o.EndsAt) ||
+		!validTime(o.StartsAt) || !validTime(o.ReportedStart) || !validTime(o.FirstSeenAt) || !validTime(o.LastSeenAt) || !validTime(o.ValidUntil) || !validTime(o.EndsAt) ||
 		o.StartsAt.IsZero() || o.FirstSeenAt.Before(o.StartsAt) || o.LastSeenAt.Before(o.FirstSeenAt) || o.LastSeenAt.After(at.Add(time.Minute)) {
 		return errGossipAlert
 	}
@@ -66,6 +59,9 @@ func validateGossipAlert(r *Record, at time.Time, compact bool) error {
 
 // State revisions and journal sequences belong to one database, not the cluster.
 func newerAlert(a, b alert.Occurrence) bool {
+	if (!a.ReportedStart.IsZero() || !b.ReportedStart.IsZero()) && !a.LastSeenAt.Equal(b.LastSeenAt) {
+		return a.LastSeenAt.After(b.LastSeenAt)
+	}
 	if !a.StartsAt.Equal(b.StartsAt) {
 		return a.StartsAt.After(b.StartsAt)
 	}
@@ -93,6 +89,12 @@ func newerAlert(a, b alert.Occurrence) bool {
 	if a.GeneratorURL != b.GeneratorURL {
 		return a.GeneratorURL > b.GeneratorURL
 	}
+	if !a.ReportedStart.Equal(b.ReportedStart) {
+		return a.ReportedStart.Before(b.ReportedStart)
+	}
+	if a.ImplicitEnd != b.ImplicitEnd {
+		return !a.ImplicitEnd
+	}
 	if maps.Equal(a.Annotations, b.Annotations) {
 		return false
 	}
@@ -111,6 +113,7 @@ func (s *Store) mergeGossipAlert(ctx context.Context, q *db.Queries, r Record, a
 	}
 	if o.Status != alert.Firing {
 		o.GeneratorURL = ""
+		o.ImplicitEnd = false
 		if o.EndsAt.Before(at.AddDate(0, 0, -s.retention.OccurrenceDays)) {
 			return false, nil
 		}
@@ -134,6 +137,8 @@ func (s *Store) mergeGossipAlert(ctx context.Context, q *db.Queries, r Record, a
 		o.Revision = prev.Revision + 1
 		r.ChangeKind, r.ChangeAt, r.ChangeRevision = current.ChangeKind, current.ChangeAt, current.ChangeRevision
 		switch {
+		case !o.ReportedStart.IsZero():
+			kind = alert.AlertmanagerChange(prev, *o)
 		case prev.Status != alert.Firing:
 			kind = alert.Restored
 		case !maps.Equal(prev.Annotations, o.Annotations):
@@ -143,20 +148,31 @@ func (s *Store) mergeGossipAlert(ctx context.Context, q *db.Queries, r Record, a
 		}
 	} else if found && prev.Status == alert.Firing {
 		end, status := prev.ValidUntil, alert.Expired
-		if o.StartsAt.Before(end) {
-			end, status = o.StartsAt, alert.Superseded
+		start, observed := o.StartsAt, o.FirstSeenAt
+		if start.Before(prev.StartsAt) {
+			start, observed = o.LastSeenAt, o.LastSeenAt
+		}
+		if start.Before(end) {
+			end, status = start, alert.Superseded
 		}
 		prev.Status, prev.EndsAt, prev.ValidUntil, prev.GeneratorURL = status, end, time.Time{}, ""
+		prev.ReportedStart = time.Time{}
+		prev.ImplicitEnd = false
 		prev.Revision++
 		current.Occurrence = prev
-		if err := s.journal(ctx, q, Entry{Kind: string(status), ObservedAt: o.FirstSeenAt, Record: current}); err != nil {
+		if err := s.journal(ctx, q, Entry{Kind: string(status), ObservedAt: observed, Record: current}); err != nil {
 			return false, err
 		}
+	}
+	if found && !o.ReportedStart.IsZero() && !prev.StartsAt.Equal(o.StartsAt) {
+		o.Revision = prev.Revision + 1
 	}
 	observed := o.LastSeenAt
 	switch o.Status {
 	case alert.Resolved:
-		kind = alert.Closed
+		if kind == alert.Opened || o.ReportedStart.IsZero() {
+			kind = alert.Closed
+		}
 	case alert.Expired:
 		kind, observed = alert.Change(alert.Expired), o.EndsAt
 	case alert.Firing:

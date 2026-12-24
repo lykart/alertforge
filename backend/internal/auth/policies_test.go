@@ -18,7 +18,7 @@ func TestScopedPermissions(t *testing.T) {
 		{Name: "read", Subjects: []string{"basic:reader", "basic:operator"}},
 		{Name: "admin", Subjects: []string{"basic:operator"}},
 		{Name: "send", Subjects: []string{"bearer:reader"}},
-	}, Auth: config.Auth{API: scoped("read"), Ingest: scoped("send"), Audit: scoped("admin"), Silences: scoped("admin")}}
+	}, Auth: config.Auth{API: scoped("read"), Ingest: scoped("send"), Audit: scoped("admin"), Silences: scoped("admin"), Reload: scoped("admin")}}
 	p, err := LoadPolicies(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -29,6 +29,7 @@ func TestScopedPermissions(t *testing.T) {
 		want   int
 	}{
 		{"reader", p.API, 0}, {"reader", p.Audit, http.StatusForbidden}, {"operator", p.Audit, 0},
+		{"reader", p.Reload, http.StatusForbidden}, {"operator", p.Reload, 0},
 		{"reader", p.Silences, http.StatusForbidden}, {"operator", p.Silences, 0}, {"reader", p.Ingest, http.StatusForbidden},
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -111,6 +112,45 @@ func TestLoadPoliciesRejectsSharedBearer(t *testing.T) {
 	}})
 	if err != nil || policies.API == nil {
 		t.Fatalf("ineffective API default should not cause a conflict: %+v, %v", policies, err)
+	}
+}
+
+func TestReloadPolicy(t *testing.T) {
+	cfg := config.Config{Auth: config.Auth{Default: &config.Policy{Type: "none"}}}
+	p, err := LoadPolicies(cfg)
+	if err != nil || p.Reload != nil {
+		t.Fatalf("unexpected default reload access: %+v, %v", p.Reload, err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/-/reload", nil)
+	cfg.Auth.Reload = &config.Policy{Type: "none"}
+	p, err = LoadPolicies(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status := p.Reload.Authorize(r); status != 0 {
+		t.Fatalf("explicit anonymous reload: %d", status)
+	}
+	cfg.Auth.Reload = &config.Policy{Type: "bearer", Sources: []config.Source{
+		{ID: "operator", TokenFile: writeToken(t, "sample-reload")},
+	}}
+	p, err = LoadPolicies(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status := p.Reload.Authorize(r); status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated reload: %d", status)
+	}
+	r.Header.Set("Authorization", "Bearer sample-reload")
+	if got, status := p.Reload.Authorize(r); status != 0 || got.Subject != "operator" {
+		t.Fatalf("bearer reload: %+v, %d", got, status)
+	}
+	cfg.Auth.Default = cfg.Auth.Reload
+	if _, err := LoadPolicies(cfg); err == nil || !strings.Contains(err.Error(), "auth.reload and effective auth.ingest") {
+		t.Fatalf("expected shared bearer error, got %v", err)
+	}
+	cfg.Auth.Reload = &config.Policy{Type: "oidc"}
+	if _, err := LoadPolicies(cfg); err == nil || !strings.Contains(err.Error(), "auth.reload cannot use browser sessions") {
+		t.Fatalf("expected browser session error, got %v", err)
 	}
 }
 

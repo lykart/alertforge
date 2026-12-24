@@ -50,10 +50,10 @@ func (w *Worker) Run(ctx context.Context, s Store) {
 			return
 		}
 		if err != nil && !failed {
-			slog.Warn("shadow incident evaluation paused", "stage", err.Error())
+			slog.Warn("incident evaluation paused", "stage", err.Error())
 		}
 		if err == nil && failed {
-			slog.Info("shadow incident evaluation resumed")
+			slog.Info("incident evaluation resumed")
 		}
 		failed = err != nil
 		select {

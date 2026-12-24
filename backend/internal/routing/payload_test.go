@@ -3,6 +3,7 @@ package routing
 import (
 	"encoding/json"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/lykart/alertforge/internal/alert"
@@ -63,6 +64,24 @@ func TestDeliveryInputs(t *testing.T) {
 	}
 }
 
+func TestIncidentPreviewBounds(t *testing.T) {
+	long := strings.Repeat("界", 4096)
+	i := incident.Incident{ID: "i", Group: incident.Group{Members: make([]incident.Member, 10000)}}
+	i.Members[0] = incident.Member{OccurrenceID: "a", AlertName: long, Instance: long}
+	inputs := map[string]deliveryPayload{"a": {Annotations: map[string]string{"summary": long, "description": long}}}
+	groups := map[string]*group{"g": {route: &Route{Target: "incident", Receiver: "demo"}, current: map[string]Subject{"i": {ID: "i"}}}}
+	snapshotMembers(inputs, nil, []storage.Decision{{Incident: i}}, groups, map[string][]string{"demo": {"telegram/0"}})
+	p := inputs["i"]
+	if p.MemberCount != 10000 || len(p.Members) != 10 {
+		t.Fatalf("total %d, preview %d", p.MemberCount, len(p.Members))
+	}
+	m := p.Members[0]
+	if m.Summary != strings.Repeat("界", 160)+"…" || m.Description != m.Summary ||
+		m.AlertName != strings.Repeat("界", 96)+"…" || m.Instance != m.AlertName {
+		t.Fatal("incorrect Unicode preview")
+	}
+}
+
 func TestEncodePayload(t *testing.T) {
 	r := &Route{GroupBy: []string{"service", "zone", "missing"}}
 	d := Decision{At: instant(9), Action: "open", Subjects: []Subject{{ID: "b"}, {ID: "a"}}}
@@ -76,7 +95,7 @@ func TestEncodePayload(t *testing.T) {
 		if action == "resolved" {
 			current, previous = previous, current
 		}
-		raw, err := encodePayload(d, r, current, previous)
+		raw, err := encodeGroup(d, r, current, previous, nil, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +115,7 @@ func TestEncodePayload(t *testing.T) {
 				t.Fatalf("%s: unexpected end %v", action, p.EndsAt)
 			}
 		}
-		if _, err := encodePayload(d, r, previous, current); err == nil {
+		if _, err := encodeGroup(d, r, previous, current, nil, false); err == nil {
 			t.Fatalf("%s: accepted missing subject", action)
 		}
 	}

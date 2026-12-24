@@ -1,0 +1,71 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      SITE: ${SITE:-localhost}
+    ports:
+      - "${HTTPS_BIND:-127.0.0.1:8443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy-config:/config
+
+  proxy:
+    image: haproxy:3.2-alpine
+    restart: unless-stopped
+    read_only: true
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+
+  af1:
+    image: ${ALERTFORGE_IMAGE:-alertforge:dev}
+    restart: unless-stopped
+    read_only: true
+    stop_grace_period: 30s
+    volumes:
+      - ./af1.yaml:/alertforge.yaml:ro
+      - ./secrets:/run/secrets:ro
+      - data1:/data
+    networks:
+      default:
+        ipv4_address: 172.30.95.11
+
+  af2:
+    image: ${ALERTFORGE_IMAGE:-alertforge:dev}
+    restart: unless-stopped
+    read_only: true
+    stop_grace_period: 30s
+    volumes:
+      - ./af2.yaml:/alertforge.yaml:ro
+      - ./secrets:/run/secrets:ro
+      - data2:/data
+    networks:
+      default:
+        ipv4_address: 172.30.95.12
+
+  af3:
+    image: ${ALERTFORGE_IMAGE:-alertforge:dev}
+    restart: unless-stopped
+    read_only: true
+    stop_grace_period: 30s
+    volumes:
+      - ./af3.yaml:/alertforge.yaml:ro
+      - ./secrets:/run/secrets:ro
+      - data3:/data
+    networks:
+      default:
+        ipv4_address: 172.30.95.13
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.95.0/24
+
+volumes:
+  certificates:
+  caddy-config:
+  data1:
+  data2:
+  data3:

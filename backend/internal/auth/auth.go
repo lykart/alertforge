@@ -8,12 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"regexp"
 	"strings"
 
 	"github.com/lykart/alertforge/internal/config"
-	"golang.org/x/sys/unix"
 )
 
 const maxTokenBytes = 4096
@@ -58,12 +56,10 @@ func Load(sources []config.Source) (*Authenticator, error) {
 }
 
 func readDigest(path string) ([sha256.Size]byte, error) {
-	// Nonblocking open prevents a FIFO from blocking before the type check.
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	file, err := openCredential(path)
 	if err != nil {
 		return [sha256.Size]byte{}, errors.New("cannot open token_file")
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer func() { _ = file.Close() }()
 
 	info, err := file.Stat()

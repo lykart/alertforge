@@ -25,8 +25,15 @@ type SuppressionView struct {
 	Muted   map[string][]string `json:"muted"`
 }
 
+func (s *Store) currentPlanner() NotificationPlanner {
+	s.plannerMu.RLock()
+	defer s.plannerMu.RUnlock()
+	return s.planner
+}
+
 func (s *Store) Suppression(ctx context.Context) (SuppressionView, error) {
-	view := SuppressionView{Enabled: s.planner != nil, Muted: map[string][]string{}}
+	planner := s.currentPlanner()
+	view := SuppressionView{Enabled: planner != nil, Muted: map[string][]string{}}
 	if s.companionSource != "" {
 		c, err := readCompanion(ctx, db.New(s.state))
 		if err != nil {
@@ -41,7 +48,7 @@ func (s *Store) Suppression(ctx context.Context) (SuppressionView, error) {
 	if !view.Enabled {
 		return view, nil
 	}
-	if p, ok := s.planner.(interface{ SuppressionPolicy() *suppression.Policy }); ok {
+	if p, ok := planner.(interface{ SuppressionPolicy() *suppression.Policy }); ok {
 		view.Policy = p.SuppressionPolicy()
 	}
 	row, err := db.New(s.state).RoutingCheckpoint(ctx)
@@ -56,10 +63,12 @@ func (s *Store) Suppression(ctx context.Context) (SuppressionView, error) {
 	return view, nil
 }
 
-// ConfigureNotifications runs before accepting writes or starting workers.
 func (s *Store) ConfigureNotifications(ctx context.Context, p NotificationPlanner, now time.Time) error {
-	s.planner = p
-	return transaction(ctx, s.state, func(q *db.Queries) error {
+	var locked bool
+	err := transaction(ctx, s.state, func(q *db.Queries) error {
+		// Take the writer lock first; keep readers on the old planner until commit.
+		s.plannerMu.Lock()
+		locked = true
 		if p == nil {
 			_, err := q.RoutingCheckpoint(ctx)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -73,12 +82,20 @@ func (s *Store) ConfigureNotifications(ctx context.Context, p NotificationPlanne
 			}
 			return q.SaveRoutingCheckpoint(ctx, db.SaveRoutingCheckpointParams{Snapshot: "{}"})
 		}
-		return s.planNotifications(ctx, q, now, true)
+		return s.fullPlan(ctx, q, now.UTC(), p)
 	})
+	if locked {
+		if err == nil {
+			s.planner = p
+		}
+		s.plannerMu.Unlock()
+	}
+	return err
 }
 
 func (s *Store) planNotifications(ctx context.Context, q *db.Queries, now time.Time, force bool) error {
-	if s.planner == nil {
+	p := s.currentPlanner()
+	if p == nil {
 		return nil
 	}
 	now = now.UTC()
@@ -89,6 +106,10 @@ func (s *Store) planNotifications(ctx context.Context, q *db.Queries, now time.T
 		}
 		return s.planAdditions(ctx, q, now, nil)
 	}
+	return s.fullPlan(ctx, q, now, p)
+}
+
+func (s *Store) fullPlan(ctx context.Context, q *db.Queries, now time.Time, p NotificationPlanner) error {
 	checkpoint, err := q.RoutingCheckpoint(ctx)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -97,7 +118,7 @@ func (s *Store) planNotifications(ctx context.Context, q *db.Queries, now time.T
 	if err := s.routingInputs(ctx, q, now, &inputs); err != nil {
 		return err
 	}
-	return s.reconcile(ctx, q, now, checkpoint, inputs)
+	return reconcile(ctx, q, now, checkpoint, inputs, p)
 }
 
 type RoutingInputs struct {
@@ -113,7 +134,7 @@ type incrementalPlanner interface {
 // Only new identities can be appended without removing existing memberships.
 func (s *Store) planAdditions(ctx context.Context, q *db.Queries, at time.Time, added []Entry) error {
 	full := func() error { return s.planNotifications(ctx, q, at, true) }
-	p, ok := s.planner.(incrementalPlanner)
+	p, ok := s.currentPlanner().(incrementalPlanner)
 	if !ok || s.companionSource != "" {
 		return full()
 	}
@@ -226,13 +247,13 @@ func (s *Store) routingInputs(ctx context.Context, q *db.Queries, now time.Time,
 	}
 }
 
-func (s *Store) reconcile(ctx context.Context, q *db.Queries, now time.Time, checkpoint db.RoutingCheckpointRow, inputs RoutingInputs) error {
+func reconcile(ctx context.Context, q *db.Queries, now time.Time, checkpoint db.RoutingCheckpointRow, inputs RoutingInputs, p NotificationPlanner) error {
 	next := inputs.next
 	silences, err := plannedSilences(ctx, q, now)
 	if err != nil {
 		return err
 	}
-	snapshot, due, batch, err := s.planner.Plan(ctx, checkpoint.Snapshot, now, inputs.Alerts, inputs.Incidents, silences)
+	snapshot, due, batch, err := p.Plan(ctx, checkpoint.Snapshot, now, inputs.Alerts, inputs.Incidents, silences)
 	if err != nil {
 		return err
 	}

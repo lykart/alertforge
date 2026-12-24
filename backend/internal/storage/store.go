@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -32,6 +33,7 @@ type Store struct {
 	gossipIncidents bool
 	leading         atomic.Bool
 	companionSource string
+	plannerMu       sync.RWMutex
 	planner         NotificationPlanner
 	state, history  *sql.DB
 	maxBufferBytes  int64
@@ -45,7 +47,9 @@ type Input struct {
 	Labels      map[string]string
 	Observation alert.Observation
 	// InferStart is only for protocols that allow omitting the period start.
-	InferStart bool
+	InferStart   bool
+	Alertmanager bool
+	ImplicitEnd  bool
 }
 
 type Record struct {
@@ -66,6 +70,7 @@ type Entry struct {
 }
 
 const maxBatch = 1000
+const MaxIngestBatch = 10_000
 
 func key(fp alert.Fingerprint) string { return hex.EncodeToString(fp[:]) }
 
@@ -115,8 +120,8 @@ func transaction(ctx context.Context, pool *sql.DB, fn func(*db.Queries) error) 
 }
 
 func (s *Store) Apply(ctx context.Context, batch []Input) error {
-	if len(batch) == 0 || len(batch) > maxBatch {
-		return errors.New("expected 1 to 1000 observations")
+	if len(batch) == 0 || len(batch) > MaxIngestBatch {
+		return fmt.Errorf("expected 1 to %d observations", MaxIngestBatch)
 	}
 	return transaction(ctx, s.state, s.applyBatch(ctx, batch))
 }
@@ -154,7 +159,8 @@ func (s *Store) applyBatch(ctx context.Context, batch []Input) func(*db.Queries)
 // A lease extension leaves the old wake-up conservative. A lapsed lease
 // may already have disappeared from the checkpoint before expiry runs.
 func needsReplan(change alert.Change, before, after alert.Occurrence, at time.Time) bool {
-	return change != alert.Renewed || !before.ValidUntil.After(at) ||
+	return change != alert.Renewed || !before.ValidUntil.After(at) || after.ValidUntil.Before(before.ValidUntil) ||
+		!before.APIStart().Equal(after.APIStart()) ||
 		before.GeneratorURL != after.GeneratorURL || !before.FirstSeenAt.Equal(after.FirstSeenAt)
 }
 
@@ -179,7 +185,7 @@ func (s *Store) applyOne(ctx context.Context, q *db.Queries, in Input, added *[]
 	o := in.Observation
 	o.Fingerprint = fp
 	o.Annotations = s.annotations.Filter(fp, o.Annotations)
-	if !validTime(o.StartsAt) || !validTime(o.ObservedAt) || !validTime(o.EndsAt) {
+	if !validTime(o.StartsAt) || !validTime(o.ReportedStart) || !validTime(o.ObservedAt) || !validTime(o.EndsAt) {
 		return false, errors.New("time outside Unix nanosecond range")
 	}
 	r, err := latest(ctx, q, fp)
@@ -193,12 +199,18 @@ func (s *Store) applyOne(ctx context.Context, q *db.Queries, in Input, added *[]
 		r.Occurrence.Annotations = s.annotations.Filter(fp, r.Occurrence.Annotations)
 		current = &r.Occurrence
 	}
-	if in.InferStart && o.StartsAt.IsZero() {
-		if !inferStart(&o, current) {
+	var result alert.Result
+	if in.Alertmanager {
+		result, err = alert.ApplyAlertmanager(current, o, in.ImplicitEnd)
+	} else {
+		if current != nil && !current.ReportedStart.IsZero() && o.StartsAt.Equal(current.ReportedStart) {
+			o.ReportedStart, o.StartsAt = current.ReportedStart, current.StartsAt
+		}
+		if in.InferStart && o.StartsAt.IsZero() && !inferStart(&o, current) {
 			return false, nil
 		}
+		result, err = alert.Apply(current, o, alert.DefaultResolveTimeout)
 	}
-	result, err := alert.Apply(current, o, alert.DefaultResolveTimeout)
 	if err != nil {
 		return false, err
 	}
@@ -225,7 +237,7 @@ func (s *Store) applyOne(ctx context.Context, q *db.Queries, in Input, added *[]
 			return false, err
 		}
 	}
-	if result.Current.Revision == 1 {
+	if current == nil || !result.Current.StartsAt.Equal(current.StartsAt) {
 		r.ID = periodID(result.Current)
 	}
 	replan := needsReplan(result.Change, r.Occurrence, result.Current, at)
@@ -238,7 +250,7 @@ func (s *Store) saveInput(ctx context.Context, q *db.Queries, entry Entry, fresh
 	if err := s.save(ctx, q, entry); err != nil {
 		return err
 	}
-	if fresh && added != nil && entry.Kind == string(alert.Opened) && s.planner != nil {
+	if fresh && added != nil && entry.Kind == string(alert.Opened) && s.currentPlanner() != nil {
 		entry.Sequence = int64(entry.Record.Occurrence.Revision)
 		*added = append(*added, entry)
 	}
@@ -274,7 +286,7 @@ func (s *Store) save(ctx context.Context, q *db.Queries, e Entry) error {
 		return errors.New("deadline outside Unix nanosecond range")
 	}
 	state := e.Record
-	if s.planner != nil && e.Kind != string(alert.Renewed) {
+	if s.currentPlanner() != nil && e.Kind != string(alert.Renewed) {
 		state.ChangeKind, state.ChangeAt, state.ChangeRevision = e.Kind, e.ObservedAt, o.Revision
 	}
 	data, err := json.Marshal(state)
@@ -288,8 +300,10 @@ func (s *Store) save(ctx context.Context, q *db.Queries, e Entry) error {
 	if err != nil || e.Kind == string(alert.Renewed) {
 		return err
 	}
-	// Generator links belong only to active state, not the history journal.
+	// Wire metadata belongs only to active state, not the history journal.
 	e.Record.Occurrence.GeneratorURL = ""
+	e.Record.Occurrence.ReportedStart = time.Time{}
+	e.Record.Occurrence.ImplicitEnd = false
 	return s.journal(ctx, q, e)
 }
 

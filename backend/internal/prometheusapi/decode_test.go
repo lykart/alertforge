@@ -17,6 +17,37 @@ import (
 
 const minimal = `{"labels":{"job":"api"}}`
 
+func TestAlertmanagerPeriods(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	data := []byte(`[
+		{"labels":{"job":"short"},"startsAt":"2026-01-01T00:02:01Z"},
+		{"labels":{"job":"boundary"},"startsAt":"2026-01-01T00:02:00Z"},
+		{"labels":{"job":"end"},"endsAt":"2026-01-01T00:01:00Z"},
+		{"labels":{"job":"past"},"endsAt":"2025-12-31T23:59:59Z"},
+		{"labels":{"job":"future"},"startsAt":"2026-01-01T00:03:00Z","endsAt":"2026-01-01T00:04:00Z"},
+		{"labels":{"job":"implicit"}},
+		{"labels":{"job":"bad"},"startsAt":"2026-01-01T00:01:00Z","endsAt":"2026-01-01T00:00:59Z"}
+	]`)
+	batch, err := DecodeAlertmanagerWithTimeout(data, "test", now, 2*time.Minute)
+	if _, ok := errors.AsType[*ValidationError](err); !ok || err.Error() != errPeriod.Error()+"\n"+errPeriod.Error() {
+		t.Fatalf("unexpected validation: %v", err)
+	}
+	if len(batch) != 5 || !batch[0].Observation.ValidUntil.Equal(now.Add(2*time.Minute)) ||
+		!batch[1].Observation.ValidUntil.Equal(now.Add(time.Minute)) ||
+		!batch[2].Observation.EndsAt.Equal(now.Add(-time.Second)) || batch[2].Observation.Status != alert.Resolved {
+		t.Fatalf("wrong periods: %+v", batch)
+	}
+	reported := []time.Time{now.Add(2 * time.Minute), now.Add(time.Minute), {}, now.Add(3 * time.Minute), {}}
+	for i, in := range batch {
+		if !in.Observation.ReportedStart.Equal(reported[i]) {
+			t.Errorf("alert %d: reported start %v, want %v", i, in.Observation.ReportedStart, reported[i])
+		}
+		if !in.InferStart || !in.Observation.StartsAt.IsZero() || !in.Observation.ObservedAt.Equal(now) {
+			t.Fatalf("expected writer inference: %+v", in)
+		}
+	}
+}
+
 func TestDecodeMixed(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 0, 0, 123456789, time.UTC)
 	data := `[
@@ -171,6 +202,17 @@ func TestDecodeLimits(t *testing.T) {
 		}
 		if got, err := Decode([]byte("["+tc.large+"]"), "test", time.Unix(0, 0)); got != nil || !errors.Is(err, ErrTooLarge) {
 			t.Fatalf("got %d alerts, %v", len(got), err)
+		}
+	}
+}
+
+func TestAlertmanagerBatchLimits(t *testing.T) {
+	for _, data := range []string{
+		"[" + strings.Repeat(minimal+",", storage.MaxIngestBatch) + minimal + "]",
+		"[]" + strings.Repeat(" ", MaxAlertmanagerBytes-1),
+	} {
+		if got, err := DecodeAlertmanager([]byte(data), "test", time.Unix(0, 0)); got != nil || !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("compatible: got %d alerts, %v", len(got), err)
 		}
 	}
 }

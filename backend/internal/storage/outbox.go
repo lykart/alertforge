@@ -7,8 +7,6 @@ import (
 	"errors"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/lykart/alertforge/internal/alert"
 	"github.com/lykart/alertforge/internal/storage/db"
 )
@@ -48,16 +46,6 @@ func (s *Store) enqueueHistory(ctx context.Context, q *db.Queries, payload []byt
 		return err
 	}
 	return q.AddBytes(ctx, size)
-}
-
-// Leave space for operational writes. This is a soft floor, not a filesystem quota.
-func hasBufferSpace(dir string, size int64) bool {
-	const reserve = 16 << 20
-	var stat unix.Statfs_t
-	if err := unix.Statfs(dir, &stat); err != nil {
-		return false
-	}
-	return uint64(stat.Bavail)*uint64(stat.Bsize) >= uint64(size)+reserve
 }
 
 // Export commits history before acknowledging local rows. No local transaction

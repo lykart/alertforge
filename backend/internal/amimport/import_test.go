@@ -170,7 +170,7 @@ func TestFailClosed(t *testing.T) {
 		{"", "0.35.1", "exit 0", minimal},
 		{baseline, "0.35.10", "exit 0", minimal},
 		{baseline, "0.35.1", "exit 1", minimal},
-		{baseline, "0.35.1", "exit 0", strings.Replace(minimal, "receiver: main", `receiver: main, routes: [{matchers: ['team=unquoted']}]`, 1)},
+		{baseline, "0.35.1", "exit 0", strings.Replace(minimal, "receiver: main", `receiver: main, routes: [{matchers: ['team=unquoted,broken']}]`, 1)},
 		{baseline, "0.35.1", "exit 0", strings.Replace(minimal, "receiver: main", "receiver: missing", 1)},
 	} {
 		write(t, root, "config", tc.config)

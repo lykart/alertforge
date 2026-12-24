@@ -13,6 +13,7 @@ import (
 	"github.com/lykart/alertforge/internal/auth"
 	"github.com/lykart/alertforge/internal/correlation"
 	"github.com/lykart/alertforge/internal/history"
+	"github.com/lykart/alertforge/internal/incident"
 	"github.com/lykart/alertforge/internal/notification"
 	"github.com/lykart/alertforge/internal/replay"
 	"github.com/lykart/alertforge/internal/routing"
@@ -20,6 +21,7 @@ import (
 )
 
 type reader interface {
+	OpenIncidents(context.Context) ([]incident.Incident, error)
 	routing.Reader
 	correlation.Reader
 	Incidents(context.Context, string, int64, int) ([]storage.Decision, error)
@@ -56,7 +58,7 @@ type readResponse struct {
 	Error      string      `json:"error,omitempty"`
 }
 
-func readHandler(store reader, policy *auth.Policy, version string) http.Handler {
+func (a Adapters) readHandler(store reader, policy *auth.Policy, version string) http.Handler {
 	if policy == nil {
 		return http.NotFoundHandler()
 	}
@@ -77,8 +79,12 @@ func readHandler(store reader, policy *auth.Policy, version string) http.Handler
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
+		current := a
+		if a.Current != nil && (r.Pattern == policiesRoute || r.Pattern == traceRoute || r.Pattern == compareRoutingRoute) {
+			current = a.Current()
+		}
 		if r.Method == http.MethodPost {
-			previewRules(ctx, w, r, store, q)
+			current.previewRules(ctx, w, r, store, q)
 			return
 		}
 		if r.Pattern == replayRoute {
@@ -93,6 +99,27 @@ func readHandler(store reader, policy *auth.Policy, version string) http.Handler
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(result)
+			return
+		}
+		if r.Pattern == groupIncidentsRoute {
+			open, err := store.OpenIncidents(ctx)
+			if err != nil {
+				http.Error(w, "State unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			links := make(map[string][]string)
+			for _, i := range open {
+				links[i.GroupID] = append(links[i.GroupID], i.ID)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			_ = json.NewEncoder(w).Encode(links)
+			return
+		}
+		if r.Pattern == policiesRoute {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(current.Policies)
 			return
 		}
 		if r.Pattern == suppressionRoute {
@@ -115,11 +142,11 @@ func readHandler(store reader, policy *auth.Policy, version string) http.Handler
 					data[i].Subjects = []notification.Subject{}
 				}
 			}
-			writeStatePage(w, q, data, err, func(j notification.Job) int64 { return j.Sequence })
+			writeStatePage(w, q, a.NotificationMode, data, err, func(j notification.Job) int64 { return j.Sequence })
 			return
 		}
 		if r.Pattern == incidentsRoute || r.Pattern == incidentRoute {
-			writeIncidents(ctx, w, store, q)
+			a.writeIncidents(ctx, w, store, q)
 			return
 		}
 		stats, err := store.HistoryStatus(ctx)
@@ -165,10 +192,10 @@ func readHandler(store reader, policy *auth.Policy, version string) http.Handler
 		w.WriteHeader(code)
 		_ = json.NewEncoder(w).Encode(resp)
 	}))
-	for _, pattern := range []string{listRoute, detailRoute, timelineRoute, sourcesRoute, systemRoute, replayRoute, overviewRoute, incidentsRoute, incidentRoute, notificationsRoute, suppressionRoute} {
+	for _, pattern := range []string{listRoute, detailRoute, timelineRoute, sourcesRoute, systemRoute, replayRoute, overviewRoute, incidentsRoute, incidentRoute, notificationsRoute, suppressionRoute, policiesRoute, groupIncidentsRoute} {
 		mux.Handle(pattern, read)
 	}
-	for _, pattern := range []string{validateRulesRoute, importRulesRoute, compareRulesRoute, correlationRoute, traceRoute} {
+	for _, pattern := range []string{validateRulesRoute, importRulesRoute, compareRulesRoute, correlationRoute, traceRoute, compareRoutingRoute, compareCorrelationRoute} {
 		mux.Handle(pattern, read)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -177,7 +204,7 @@ func readHandler(store reader, policy *auth.Policy, version string) http.Handler
 	})
 }
 
-func writeIncidents(ctx context.Context, w http.ResponseWriter, s reader, q readQuery) {
+func (a Adapters) writeIncidents(ctx context.Context, w http.ResponseWriter, s reader, q readQuery) {
 	var data []storage.Decision
 	var err error
 	if q.id == "" {
@@ -185,14 +212,19 @@ func writeIncidents(ctx context.Context, w http.ResponseWriter, s reader, q read
 	} else {
 		data, err = s.IncidentDecisions(ctx, q.id, q.sequence, q.limit+1)
 	}
-	writeStatePage(w, q, data, err, func(d storage.Decision) int64 { return d.Sequence })
+	writeStatePage(w, q, a.NotificationMode, data, err, func(d storage.Decision) int64 { return d.Sequence })
 }
 
-func writeStatePage[T any](w http.ResponseWriter, q readQuery, data []T, err error, sequence func(T) int64) {
+func writeStatePage[T any](w http.ResponseWriter, q readQuery, mode string, data []T, err error, sequence func(T) int64) {
 	var page struct {
-		Data []T   `json:"data"`
-		Next int64 `json:"next,omitempty"`
+		NotificationMode string `json:"notificationMode"`
+		Data             []T    `json:"data"`
+		Next             int64  `json:"next,omitempty"`
 	}
+	if mode == "" {
+		mode = "disabled"
+	}
+	page.NotificationMode = mode
 	page.Data = data
 	if err != nil {
 		http.Error(w, "State unavailable", http.StatusServiceUnavailable)

@@ -1,8 +1,9 @@
 import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, LoaderCircle, Pause, Play } from 'lucide-react'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api, errorText, unwrap } from '../api'
-import { RuleEditor } from '../components/RuleEditor'
+import { ActivePolicy } from '../components/ActivePolicy'
 import type { components } from '../generated/schema'
 import { useT, type Translate } from '../i18n'
 import { DateTimeField, useZoneLabel } from '../time'
@@ -10,19 +11,6 @@ import { button, panel, Timestamp } from './shared'
 
 type Result = components['schemas']['Correlation']
 type Group = Result['groups'][number]
-
-const example = `apiVersion: alertforge.io/v1alpha1
-kind: CorrelationPolicy
-rules:
-  - name: by-alert
-    match: 'status == "firing"'
-    group_by: [alertname]
-    window: 24h
-    aggregates:
-      - name: instances
-        function: count_distinct
-        label: instance
-`
 
 function Page<T>({ items, label, children }: {
   items: T[]
@@ -57,7 +45,20 @@ function memberLabel(count: number, t: Translate) {
   return t(count === 1 ? 'member' : 'members', form === 'one' ? 'участник' : form === 'few' ? 'участника' : 'участников')
 }
 
-function GroupRow({ group }: { group: Group }) {
+function OpenIncidents({ groupId }: { groupId: string }) {
+  const t = useT()
+  const links = useQuery({
+    queryKey: ['correlation-incidents'], staleTime: 10_000, refetchInterval: 15_000,
+    queryFn: async ({ signal }) => unwrap(await api.GET('/api/v1/correlation/incidents', { signal })),
+  })
+  if (links.error) return <p className="p-2 text-xs text-destructive">{errorText(links.error, t)}</p>
+  return links.data?.[groupId]?.map(id => <Link key={id} to={`/incidents/${encodeURIComponent(id)}`}
+    className="block border-b px-3 py-2 text-xs font-medium text-primary hover:underline">
+    {t('Open incident', 'Открыть инцидент')} · {id}
+  </Link>)
+}
+
+function GroupRow({ group, live }: { group: Group; live: boolean }) {
   const t = useT()
   const [open, setOpen] = useState(false)
   return (
@@ -90,6 +91,7 @@ function GroupRow({ group }: { group: Group }) {
       {open && (
         <div className="mx-3 mb-3 border-l-2 border-primary bg-muted/40">
           <div className="border-b px-3 py-1.5 text-xs text-muted-foreground">{t('Group ID:', 'ID группы:')} <code>{group.id}</code></div>
+          {live && <OpenIncidents groupId={group.id} />}
           <Page items={group.members} label="members">
             {member => (
               <li key={member.occurrenceId} className="flex flex-wrap items-center justify-between gap-1 px-3 py-2 text-xs">
@@ -136,15 +138,20 @@ function Groups({ result, freeze }: { result: Result; freeze?: () => void }) {
         </aside>
       )}
       {!groups.length && <p className="p-3 text-muted-foreground">{t('No matching groups. Check the match expression, window or replay time.', 'Подходящих групп нет. Проверьте условие match, окно или время воспроизведения.')}</p>}
-      <Page items={groups} label="groups">{group => <GroupRow key={group.id} group={group} />}</Page>
+      <Page items={groups} label="groups">{group => <GroupRow key={group.id} group={group} live={!!freeze} />}</Page>
     </section>
   )
 }
 
 export default function Correlation() {
+  return <ActivePolicy kind="correlation">{(document, overview) =>
+    <CorrelationView document={document}>{overview}</CorrelationView>}
+  </ActivePolicy>
+}
+
+function CorrelationView({ document, children }: { document: string; children: ReactNode }) {
   const t = useT()
   const zone = useZoneLabel()
-  const [document, setDocument] = useState(example)
   const [at, setAt] = useState<string>()
   const [result, setResult] = useState<Result>()
   const [error, setError] = useState<Error | 'limit' | 'failed'>()
@@ -152,7 +159,11 @@ export default function Correlation() {
   const active = useRef<AbortController | null>(null)
   const live = at === undefined
 
-  useLayoutEffect(() => () => active.current?.abort(), [])
+  const start = useEffectEvent(run)
+  useLayoutEffect(() => {
+    if (live) start()
+    return () => active.current?.abort()
+  }, [live])
 
   function stop(keepResult = false) {
     active.current?.abort()
@@ -203,18 +214,13 @@ export default function Correlation() {
   }
 
   return (
-    <div className="space-y-3 text-sm">
-      <header>
-        <h1 className="text-xl font-semibold tracking-tight">{t('Correlation', 'Корреляция')}</h1>
-        <p className="text-muted-foreground">{t('Group firing alerts from the journal. No notifications are sent.', 'Сгруппируйте активные алерты из журнала. Уведомления не отправляются.')}</p>
-      </header>
       <div className="grid grid-cols-1 items-start gap-3 xl:grid-cols-[minmax(24rem,2fr)_minmax(0,3fr)]">
         <form className={`${panel} min-w-0`} onSubmit={event => {
           event.preventDefault()
           run()
         }}>
           <header className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/50 px-3 py-2">
-            <h2 className="font-semibold">{t('Policy · YAML', 'Политика · YAML')}</h2>
+            <h2 className="font-semibold">{t('Active rules', 'Действующие правила')}</h2>
             <div role="group" aria-label={t('Correlation mode', 'Режим корреляции')} className="flex flex-wrap rounded-md border bg-card p-0.5">
               {['Live', 'Replay'].map(mode => (
                 <button key={mode} type="button" aria-pressed={live === (mode === 'Live')}
@@ -229,10 +235,7 @@ export default function Correlation() {
               ))}
             </div>
           </header>
-          <RuleEditor label={t('Correlation policy YAML', 'Политика корреляции в YAML')} value={document} onChange={value => {
-            stop()
-            setDocument(value)
-          }} />
+          {children}
           <div className="space-y-2 border-t p-3">
             {!live && (
               <label className="block text-xs font-medium">{t('As of', 'На момент')} ({zone})
@@ -247,12 +250,12 @@ export default function Correlation() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span role="status" className="text-xs text-muted-foreground">
                 {busy ? t('Running…', 'Выполняется…') : !live ? t('Single run', 'Разовый запуск')
-                  : result ? t('Live · refreshes every 15s', 'Онлайн · каждые 15 с') : t('Refreshes every 15s after run', 'После запуска — каждые 15 с')}
+                  : result ? t('Live · refreshes every 15s', 'Онлайн · каждые 15 с') : t('Refresh paused', 'Обновление приостановлено')}
               </span>
               <button type="submit" disabled={busy || !document.trim()}
                 className="inline-flex min-h-9 items-center justify-center gap-2 rounded-md bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60">
                 {busy ? <LoaderCircle size={15} className="motion-safe:animate-spin" /> : <Play size={15} />}
-                {t('Run correlation', 'Запустить корреляцию')}
+                {live ? t('Refresh groups', 'Обновить группы') : t('Run correlation', 'Запустить корреляцию')}
               </button>
             </div>
             {error && <p role="alert" className="whitespace-pre-wrap wrap-anywhere text-destructive">
@@ -277,6 +280,5 @@ export default function Correlation() {
           </p>
         </div>
       </div>
-    </div>
   )
 }

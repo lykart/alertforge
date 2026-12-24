@@ -3,6 +3,7 @@ package correlation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/lykart/alertforge/internal/history"
@@ -32,26 +33,66 @@ func Run(ctx context.Context, store Reader, p *Policy, at, now time.Time) (Resul
 	if at.IsZero() {
 		at = now.UTC()
 	}
-	from := at.Add(-p.MaxWindow)
-	if !time.Unix(0, from.UnixNano()).Equal(from) {
-		return Result{}, errors.New("correlation window starts outside the supported time range")
-	}
-	status, err := store.HistoryStatus(ctx)
-	if err != nil || !status.Available {
-		return Result{}, ErrHistory
-	}
-	rows, err := store.Window(ctx, from, at)
-	if errors.Is(err, storage.ErrRecordingLimit) {
-		return Result{}, ErrLimit
-	}
-	if err != nil {
-		return Result{}, ErrHistory
-	}
-	result, err := p.Evaluate(ctx, history.Changes(rows), at)
+	inputs, err := readInputs(ctx, store, at, p.MaxWindow)
 	if err != nil {
 		return Result{}, err
 	}
-	if from.Before(now.UTC().AddDate(0, 0, -store.JournalDays())) {
+	return inputs.run(ctx, p, at, now)
+}
+
+type Comparison struct {
+	Baseline  Result `json:"baseline"`
+	Candidate Result `json:"candidate"`
+}
+
+func Compare(ctx context.Context, store Reader, before, after *Policy, at, now time.Time) (Comparison, error) {
+	inputs, err := readInputs(ctx, store, at, max(before.MaxWindow, after.MaxWindow))
+	if err != nil {
+		return Comparison{}, err
+	}
+	baseline, err := inputs.run(ctx, before, at, now)
+	if err != nil {
+		return Comparison{}, fmt.Errorf("baseline: %w", err)
+	}
+	candidate, err := inputs.run(ctx, after, at, now)
+	if err != nil {
+		return Comparison{}, fmt.Errorf("candidate: %w", err)
+	}
+	return Comparison{baseline, candidate}, nil
+}
+
+type recording struct {
+	changes []history.Change
+	status  storage.HistoryStatus
+	days    int
+}
+
+func readInputs(ctx context.Context, store Reader, at time.Time, window time.Duration) (recording, error) {
+	from := at.Add(-window)
+	if !time.Unix(0, from.UnixNano()).Equal(from) {
+		return recording{}, errors.New("correlation window starts outside the supported time range")
+	}
+	status, err := store.HistoryStatus(ctx)
+	if err != nil || !status.Available {
+		return recording{}, ErrHistory
+	}
+	rows, err := store.Window(ctx, from, at)
+	if errors.Is(err, storage.ErrRecordingLimit) {
+		return recording{}, ErrLimit
+	}
+	if err != nil {
+		return recording{}, ErrHistory
+	}
+	return recording{history.Changes(rows), status, store.JournalDays()}, nil
+}
+
+func (r recording) run(ctx context.Context, p *Policy, at, now time.Time) (Result, error) {
+	from, status := at.Add(-p.MaxWindow), r.status
+	result, err := p.Evaluate(ctx, r.changes, at)
+	if err != nil {
+		return Result{}, err
+	}
+	if from.Before(now.UTC().AddDate(0, 0, -r.days)) {
 		result.Warnings = append(result.Warnings, "The window exceeds journal retention. Some changes may be missing.")
 	}
 	if status.Dropped > 0 && (status.FirstGapAt.IsZero() || status.FirstGapAt.Before(at)) && (status.LastGapAt.IsZero() || !status.LastGapAt.Before(from)) {

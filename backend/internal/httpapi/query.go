@@ -20,22 +20,26 @@ import (
 )
 
 const (
-	listRoute          = "GET /api/v1/alerts"
-	detailRoute        = "GET /api/v1/alerts/{id}"
-	timelineRoute      = "GET /api/v1/alerts/{id}/timeline"
-	sourcesRoute       = "GET /api/v1/sources"
-	systemRoute        = "GET /api/v1/system"
-	replayRoute        = "GET /api/v1/replay"
-	overviewRoute      = "GET /api/v1/overview"
-	validateRulesRoute = "POST /api/v1/rules/validate"
-	importRulesRoute   = "POST /api/v1/rules/import"
-	compareRulesRoute  = "POST /api/v1/rules/compare"
-	correlationRoute   = "POST /api/v1/correlation"
-	traceRoute         = "POST /api/v1/routing/trace"
-	incidentsRoute     = "GET /api/v1/incidents"
-	notificationsRoute = "GET /api/v1/notifications"
-	suppressionRoute   = "GET /api/v1/suppression"
-	incidentRoute      = "GET /api/v1/incidents/{id}"
+	listRoute               = "GET /api/v1/alerts"
+	detailRoute             = "GET /api/v1/alerts/{id}"
+	timelineRoute           = "GET /api/v1/alerts/{id}/timeline"
+	sourcesRoute            = "GET /api/v1/sources"
+	systemRoute             = "GET /api/v1/system"
+	replayRoute             = "GET /api/v1/replay"
+	overviewRoute           = "GET /api/v1/overview"
+	validateRulesRoute      = "POST /api/v1/rules/validate"
+	importRulesRoute        = "POST /api/v1/rules/import"
+	compareRulesRoute       = "POST /api/v1/rules/compare"
+	correlationRoute        = "POST /api/v1/correlation"
+	groupIncidentsRoute     = "GET /api/v1/correlation/incidents"
+	traceRoute              = "POST /api/v1/routing/trace"
+	compareRoutingRoute     = "POST /api/v1/routing/compare"
+	compareCorrelationRoute = "POST /api/v1/correlation/compare"
+	incidentsRoute          = "GET /api/v1/incidents"
+	notificationsRoute      = "GET /api/v1/notifications"
+	suppressionRoute        = "GET /api/v1/suppression"
+	policiesRoute           = "GET /api/v1/policies"
+	incidentRoute           = "GET /api/v1/incidents/{id}"
 )
 
 type readQuery struct {
@@ -64,18 +68,19 @@ func parseQuery(r *http.Request) (readQuery, bool) {
 	if err != nil {
 		return q, false
 	}
-	if r.Pattern == suppressionRoute || r.Pattern == detailRoute || r.Pattern == systemRoute || r.Pattern == validateRulesRoute || r.Pattern == importRulesRoute {
+	switch r.Pattern {
+	case policiesRoute, groupIncidentsRoute, suppressionRoute, detailRoute, systemRoute, validateRulesRoute, importRulesRoute:
 		return q, len(params) == 0
 	}
-	if r.Pattern == traceRoute {
+	if r.Pattern == traceRoute || r.Pattern == compareRoutingRoute {
 		if len(params) != 2 || len(params["from"]) != 1 || len(params["to"]) != 1 {
 			return q, false
 		}
 		q.filter, err = replay.Parse(params.Get("from"), params.Get("to"), "", nil)
 		return q, err == nil
 	}
-	if r.Pattern == correlationRoute {
-		if len(params) == 0 {
+	if r.Pattern == correlationRoute || r.Pattern == compareCorrelationRoute {
+		if len(params) == 0 && r.Pattern == correlationRoute {
 			return q, true
 		}
 		if len(params) != 1 || len(params["at"]) != 1 || params.Get("at") == "" {

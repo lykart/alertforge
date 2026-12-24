@@ -72,9 +72,12 @@ func demoJob(s *Sender, id string) notification.Job {
 }
 
 func TestReceiverErrors(t *testing.T) {
-	for _, code := range []int{401, 429, 503, 408} {
+	for _, code := range []int{401, 429, 503, 408, 0} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if code == 0 {
+					panic(http.ErrAbortHandler)
+				}
 				if code == 408 {
 					select {
 					case <-r.Context().Done():
@@ -101,6 +104,12 @@ receivers:
 			err = s.Send(t.Context(), j)
 			if err == nil || errors.Is(err, notification.ErrPermanent) != (code == 401) || strings.Contains(err.Error(), "private") {
 				t.Fatalf("classification %d: %v", code, err)
+			}
+			if code != 401 {
+				retry, ok := errors.AsType[*notification.RetryAfterError](err)
+				if !ok || retry.Uncertain != (code == 408 || code == 0) {
+					t.Fatalf("unexpected acknowledgement classification %d: %+v", code, retry)
+				}
 			}
 			j.Destination = "changed"
 			if !errors.Is(s.Send(t.Context(), j), notification.ErrPermanent) {

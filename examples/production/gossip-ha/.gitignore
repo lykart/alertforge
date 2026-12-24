@@ -1,0 +1,4 @@
+/secrets/
+/backup*/
+/.env
+/local-ca.crt

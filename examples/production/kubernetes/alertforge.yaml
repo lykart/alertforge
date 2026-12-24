@@ -1,0 +1,30 @@
+apiVersion: alertforge.io/v1alpha1
+kind: Configuration
+server:
+  listen: ":9093"
+  alertmanager_ingest: true
+storage:
+  state:
+    driver: postgres
+    dsn_file: /run/secrets/postgres-dsn
+auth:
+  ui: {type: basic, users_file: /run/secrets/users.yaml}
+  api: {type: basic, users_file: /run/secrets/users.yaml}
+  ingest:
+    type: bearer
+    sources:
+      - id: monitoring
+        token_file: /run/secrets/ingest-token
+  metrics:
+    type: bearer
+    sources:
+      - id: scraper
+        token_file: /run/secrets/metrics-token
+  probes: {type: none}
+
+# Enable only after provisioning the receiver files.
+# notifications:
+#   mode: live
+#   policy_file: /run/secrets/routes.yaml
+#   receivers_file: /run/secrets/receivers.yaml
+#   external_url: https://alerts.example.test

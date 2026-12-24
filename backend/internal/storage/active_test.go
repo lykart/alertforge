@@ -82,6 +82,7 @@ func TestActiveAlertsCheckpoint(t *testing.T) {
 	}
 	snapshot := fmt.Sprintf(`{
 		"Receivers": {%[1]q:["api","mail","ops"]},
+		"SelectedGroups": {"legacy":{"Receiver":"ops","GroupBy":["alertname"],"Members":[%[1]q]}},
 		"Muted": {%[1]q:["inhibit:parent","mute:weekend","inactive:shift","silence:stale"]}
 	}`, rows[0].Record.ID)
 	if err := db.New(s.state).SaveRoutingCheckpoint(ctx, db.SaveRoutingCheckpointParams{Snapshot: snapshot}); err != nil {
@@ -89,9 +90,13 @@ func TestActiveAlertsCheckpoint(t *testing.T) {
 	}
 	got, err := s.ActiveAlerts(ctx, at)
 	if err != nil || len(got) != 1 || !slices.Equal(got[0].Receivers, []string{"api", "mail", "ops"}) ||
-		!slices.Equal(got[0].InhibitedBy, []string{"parent"}) || len(got[0].SilencedBy) != 0 ||
+		len(got[0].InhibitedBy) != 0 || len(got[0].SilencedBy) != 0 ||
 		!slices.Equal(got[0].MutedBy, []string{"weekend", "shift"}) {
 		t.Fatalf("checkpoint: %+v %v", got, err)
+	}
+	if groups := got[0].Groups; len(groups) != 1 || groups[0].ID != "legacy" || groups[0].Receiver != "ops" ||
+		!slices.Equal(groups[0].GroupBy, []string{"alertname"}) || len(groups[0].RouteLabels) != 0 {
+		t.Fatalf("legacy groups: %+v", groups)
 	}
 }
 

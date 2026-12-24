@@ -1,10 +1,10 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -25,7 +25,8 @@ const (
 	queueTimeout = 18 * time.Second
 )
 
-func newIngest(store backend, policy *auth.Policy, registry *prometheus.Registry, compatible bool) http.Handler {
+func newIngest(store backend, policy *auth.Policy, registry *prometheus.Registry, adapters Adapters) http.Handler {
+	compatible := adapters.AlertmanagerIngest
 	concurrent, ok := store.(interface {
 		ApplyConcurrent(context.Context, []storage.Input) error
 	})
@@ -48,13 +49,26 @@ func newIngest(store backend, policy *auth.Policy, registry *prometheus.Registry
 			requests.WithLabelValues(strconv.Itoa(code)).Inc()
 			http.Error(w, http.StatusText(code), code)
 		}
+		failJSON := func(status int, payload any) {
+			requests.WithLabelValues(strconv.Itoa(status)).Inc()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(payload)
+		}
 		principal, status := authorize(w, r, policy)
 		if status != 0 {
 			fail(status)
 			return
 		}
-		if ct := r.Header.Get("Content-Type"); ct != "" {
+		if ct := r.Header.Get("Content-Type"); ct != "" || compatible {
+			if ct == "" {
+				ct = "application/octet-stream"
+			}
 			if media, _, err := mime.ParseMediaType(ct); err != nil || media != "application/json" {
+				if compatible {
+					failJSON(415, prometheusapi.BodyError{Code: 415, Message: fmt.Sprintf("unsupported media type %q, only [application/json] are allowed", ct)})
+					return
+				}
 				fail(http.StatusUnsupportedMediaType)
 				return
 			}
@@ -88,7 +102,11 @@ func newIngest(store backend, policy *auth.Policy, registry *prometheus.Registry
 		}
 		_ = controller.SetReadDeadline(time.Now().Add(10 * time.Second))
 		_ = controller.SetWriteDeadline(time.Now().Add(24 * time.Second))
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+		limit := int64(maxBodyBytes)
+		if compatible {
+			limit = prometheusapi.MaxAlertmanagerBytes
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		if err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
@@ -98,32 +116,37 @@ func newIngest(store backend, policy *auth.Policy, registry *prometheus.Registry
 			}
 			return
 		}
-		decode := prometheusapi.Decode
+		var batch []storage.Input
+		now := time.Now().UTC()
 		if compatible {
-			decode = prometheusapi.DecodeAlertmanager
+			batch, err = prometheusapi.DecodeAlertmanagerWithTimeout(body, principal.SourceID, now, adapters.ResolveTimeout)
+		} else {
+			batch, err = prometheusapi.Decode(body, principal.SourceID, now)
 		}
-		batch, err := decode(body, principal.SourceID, time.Now().UTC())
 		validation, partial := errors.AsType[*prometheusapi.ValidationError](err)
 		if err != nil && !partial {
 			if errors.Is(err, prometheusapi.ErrTooLarge) {
 				fail(http.StatusRequestEntityTooLarge)
 			} else if compatible {
-				message := "invalid alert batch"
-				var raw json.RawMessage
-				if errors.Is(json.NewDecoder(bytes.NewReader(body)).Decode(&raw), io.ErrUnexpectedEOF) {
-					message = "unexpected EOF"
+				status := http.StatusBadRequest
+				detail, ok := errors.AsType[*prometheusapi.BodyError](err)
+				if !ok {
+					detail = &prometheusapi.BodyError{Code: 400, Message: "invalid alert batch"}
+				} else if detail.Code == 601 || detail.Code == 602 {
+					status = http.StatusUnprocessableEntity
 				}
-				requests.WithLabelValues("400").Inc()
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusBadRequest)
-				_ = json.NewEncoder(w).Encode(map[string]any{"code": 400, "message": message})
+				failJSON(status, detail)
 			} else {
 				fail(http.StatusBadRequest)
 			}
 			return
 		}
 		for i := range batch {
-			batch[i].InferStart = batch[i].Observation.StartsAt.IsZero()
+			o := &batch[i].Observation
+			batch[i].InferStart = o.StartsAt.IsZero()
+			if adapters.ResolveTimeout > 0 && o.ValidUntil.IsZero() && o.EndsAt.IsZero() {
+				o.ValidUntil = o.ObservedAt.Add(adapters.ResolveTimeout)
+			}
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
@@ -139,10 +162,7 @@ func newIngest(store backend, policy *auth.Policy, registry *prometheus.Registry
 			accepted.WithLabelValues(principal.SourceID).Add(float64(len(batch)))
 		}
 		if partial {
-			requests.WithLabelValues("400").Inc()
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(validation.Error())
+			failJSON(http.StatusBadRequest, validation.Error())
 			return
 		}
 		if compatible {

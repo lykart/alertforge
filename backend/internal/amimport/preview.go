@@ -17,8 +17,16 @@ const (
 
 // Preview assesses selection only, without resolving files or running amtool.
 func Preview(data []byte) (Report, error) {
+	return PreviewWithMatcherMode(data, MatcherFallback)
+}
+
+func PreviewWithMatcherMode(data []byte, mode string) (Report, error) {
 	r := Report{Baseline: baseline, Importer: "v1alpha1"}
 	r.add("source", manual, "Preview only: upstream amtool check-config was not run; unsupported settings and file references are unverified")
+	parser, _ := r.matcherParser(mode)
+	if parser == nil {
+		return r.fail("deployment.matcher_mode", "expected fallback, classic or utf8-strict")
+	}
 	if len(data) > maxPreviewBytes || !utf8.Valid(data) {
 		return r.fail("source", "expected UTF-8 YAML of at most 256 KiB")
 	}
@@ -29,7 +37,7 @@ func Preview(data []byte) (Report, error) {
 	if !previewShape(cfg) || !r.assess(cfg, nil) {
 		return r.fail("source", "invalid or unsupported configuration structure")
 	}
-	return r.translate(field(cfg, "route"), field(cfg, "receivers"))
+	return r.translate(field(cfg, "route"), field(cfg, "receivers"), parser)
 }
 
 func isString(n *yaml.Node) bool {

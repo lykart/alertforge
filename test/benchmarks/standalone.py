@@ -105,26 +105,41 @@ def measure(root, profile, size, seconds, conn, process, optimized):
         response.read()
         return response.status
 
-    def sweep(index):
-        deadline = (start + dt.timedelta(hours=2, seconds=index)).isoformat()
+    period = len(batches) if seconds else 1
+
+    def sweep(index, scheduled=None):
+        deadline = (start + dt.timedelta(hours=2, seconds=index*period)).isoformat()
         bodies = [b.replace(b"DEADLINE", deadline.encode()) for b in batches]
         before = cpu()
         begin = time.perf_counter()
-        for body in bodies:
+        latencies = []
+        for offset, body in enumerate(bodies):
+            if scheduled is not None and period > 1:
+                time.sleep(max(0, scheduled + offset - time.monotonic()))
+            sent = time.perf_counter()
             status = post(body)
+            latencies.append(time.perf_counter()-sent)
             if status != (200 if profile == "am" else 204):
                 raise RuntimeError((profile, size, index, status))
-        return dict(wall=time.perf_counter()-begin, cpu=cpu()-before, deadline=deadline)
+        row = dict(wall=time.perf_counter()-begin, cpu=cpu()-before, deadline=deadline)
+        if scheduled is not None and period > 1:
+            row["batch_seconds"] = latencies
+        return row
 
     result = dict(profile=profile, size=size, idle=sample(), ingest=sweep(0), loaded=sample())
     beats = []
     begin = time.monotonic()
     before = cpu()
     while len(beats) < 3 or time.monotonic()-begin < seconds:
-        row = sweep(len(beats)+1)
+        row = sweep(len(beats)+1, begin + len(beats)*period if seconds else None)
         if seconds:
-            time.sleep(max(0, begin + len(beats)+1 - time.monotonic()))
+            time.sleep(max(0, begin + (len(beats)+1)*period - time.monotonic()))
             row.update(rss=process.memory_info().rss, elapsed=time.monotonic()-begin)
+            if period > 1:
+                row["disk"] = {p.name: p.stat().st_size for p in (root / "data").glob("state.db*") if p.is_file()}
+                if (len(beats)+1)*period % 60 == 0:
+                    print(json.dumps(dict(profile=profile, renewals=(len(beats)+1)*size,
+                                          cpu_total=cpu()-before, **row)), flush=True)
         beats.append(row)
     result.update(beats=beats, elapsed=time.monotonic()-begin, cpu=cpu()-before, final=sample())
     if not optimized and size == 10000 and profile == "shadow":
@@ -176,7 +191,7 @@ if __name__ == "__main__":
             [path.resolve(), flag], stderr=subprocess.STDOUT, text=True).splitlines()[0]
     args.output.parent.mkdir(exist_ok=True, parents=True)
     for trial in range(1 if args.seconds else args.rounds):
-        sizes = [1000] if args.seconds else (args.sizes or [1000, 10000, 50000, 100000])
+        sizes = args.sizes or ([1000] if args.seconds else [1000, 10000, 50000, 100000])
         for n in ([10000] if args.control else sizes):
             profiles = ["store"] if args.control else ["am", "shadow" if args.optimized or n <= 10000 else "store"]
             for name in profiles[::-1] if trial % 2 else profiles:

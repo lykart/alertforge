@@ -10,6 +10,6 @@
 !frontend/index.html
 !frontend/public/mark.svg
 !frontend/src/**
-!configs/container.yaml
+!deploy/compose/configs/container.yaml
 **/*_test.go
 **/testdata/

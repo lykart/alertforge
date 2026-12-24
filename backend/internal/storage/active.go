@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/common/model"
+
 	"github.com/lykart/alertforge/internal/storage/db"
 	"github.com/lykart/alertforge/internal/suppression"
 )
@@ -28,15 +30,24 @@ type ActiveAlert struct {
 type ActiveGroup struct {
 	ID, Receiver string
 	GroupBy      []string
+	RouteLabels  map[string]string
+	MutedBy      []string
+}
+
+type ActiveRoute struct {
+	Labels  map[string]string
+	MutedBy []string
 }
 
 type SelectedGroup struct {
 	Receiver string
+	Route    string   `json:",omitempty"`
 	GroupBy  []string `json:",omitempty"`
 	Members  []string
 }
 
 type activePlan struct {
+	Version          string
 	Receivers, Muted map[string][]string
 	SelectedGroups   map[string]SelectedGroup
 }
@@ -77,7 +88,19 @@ func (s *Store) ActiveAlerts(ctx context.Context, at time.Time) ([]ActiveAlert, 
 			return nil, err
 		}
 	}
+	planner := s.currentPlanner()
+	if p, ok := planner.(interface{ SuppressionPolicy() *suppression.Policy }); ok {
+		if policy := p.SuppressionPolicy(); policy != nil && len(policy.InhibitRules) != 0 {
+			activeInhibitors(out, policy)
+		}
+	}
 	if len(plan.SelectedGroups) > 0 {
+		var routes map[string]ActiveRoute
+		if p, ok := planner.(interface {
+			ActiveRouteLabels(string, time.Time) map[string]ActiveRoute
+		}); ok {
+			routes = p.ActiveRouteLabels(plan.Version, at)
+		}
 		byID := make(map[string]*ActiveAlert, len(out))
 		for i := range out {
 			byID[out[i].Record.ID] = &out[i]
@@ -86,9 +109,10 @@ func (s *Store) ActiveAlerts(ctx context.Context, at time.Time) ([]ActiveAlert, 
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			route := routes[g.Route]
 			for _, member := range g.Members {
 				if a := byID[member]; a != nil {
-					a.Groups = append(a.Groups, ActiveGroup{ID: id, Receiver: g.Receiver, GroupBy: g.GroupBy})
+					a.Groups = append(a.Groups, ActiveGroup{ID: id, Receiver: g.Receiver, GroupBy: g.GroupBy, RouteLabels: route.Labels, MutedBy: route.MutedBy})
 				}
 			}
 		}
@@ -96,7 +120,7 @@ func (s *Store) ActiveAlerts(ctx context.Context, at time.Time) ([]ActiveAlert, 
 	matches := make(map[string]suppression.Matchers)
 	for _, silence := range silences {
 		if silence.Status == "active" {
-			match, err := suppression.Compile(silence.Matchers)
+			match, err := silence.Compile()
 			if err != nil {
 				return nil, err
 			}
@@ -117,8 +141,6 @@ func (s *Store) ActiveAlerts(ctx context.Context, at time.Time) ([]ActiveAlert, 
 				continue
 			}
 			switch kind {
-			case "inhibit":
-				a.InhibitedBy = append(a.InhibitedBy, name)
 			case "mute", "inactive":
 				a.MutedBy = append(a.MutedBy, name)
 			}
@@ -140,6 +162,30 @@ func (s *Store) ActiveAlerts(ctx context.Context, at time.Time) ([]ActiveAlert, 
 		}
 	}
 	return out, nil
+}
+
+// Re-evaluate current leases: a checkpoint may still list an expired inhibitor.
+func activeInhibitors(rows []ActiveAlert, policy *suppression.Policy) {
+	subjects := make([]suppression.Subject, len(rows))
+	byID := make(map[string]int, len(rows))
+	for i := range rows {
+		r := &rows[i].Record
+		labels := maps.Clone(r.Labels)
+		labels["alertforge_source"] = r.SourceID
+		subjects[i] = suppression.Subject{ID: r.ID, SourceID: r.SourceID, Labels: labels}
+		byID[r.ID] = i
+	}
+	fingerprints := make(map[string]string)
+	for target, source := range policy.Inhibitors(subjects) {
+		if fingerprints[source] == "" {
+			set := model.LabelSet{}
+			for k, v := range rows[byID[source]].Record.Labels {
+				set[model.LabelName(k)] = model.LabelValue(v)
+			}
+			fingerprints[source] = set.Fingerprint().String()
+		}
+		rows[byID[target]].InhibitedBy = []string{fingerprints[source]}
+	}
 }
 
 // Stream the routing candidates so the byte limit applies before buffering all rows.

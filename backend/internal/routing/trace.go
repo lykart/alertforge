@@ -9,6 +9,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/prometheus/alertmanager/dispatch"
+
 	"github.com/lykart/alertforge/internal/alert"
 	"github.com/lykart/alertforge/internal/history"
 	"github.com/lykart/alertforge/internal/replay"
@@ -23,15 +25,54 @@ type Reader interface {
 var ErrRead = errors.New("routing recording unavailable")
 
 func Run(ctx context.Context, s Reader, p *Policy, filter storage.Filter, now time.Time) (Trace, error) {
+	recording, incidents, err := readInputs(ctx, s, filter, now)
+	if err != nil {
+		return Trace{}, err
+	}
+	return simulate(ctx, p, recording, incidents)
+}
+
+func readInputs(ctx context.Context, s Reader, filter storage.Filter, now time.Time) (replay.Result, []storage.Decision, error) {
 	recording, err := replay.Run(ctx, s, filter, now)
 	if err != nil {
-		return Trace{}, readError(err)
+		return replay.Result{}, nil, readError(err)
 	}
 	initial, changes, err := s.RoutingDecisions(ctx, filter.From, filter.To)
 	if err != nil {
-		return Trace{}, readError(err)
+		return replay.Result{}, nil, readError(err)
 	}
-	return simulate(ctx, p, recording, append(initial, changes...))
+	return recording, append(initial, changes...), nil
+}
+
+type Comparison struct {
+	Baseline          Trace     `json:"baseline"`
+	Candidate         Trace     `json:"candidate"`
+	BaselineUnrouted  []Subject `json:"baselineUnrouted"`
+	CandidateUnrouted []Subject `json:"candidateUnrouted"`
+}
+
+func Compare(ctx context.Context, s Reader, before, after *Policy, filter storage.Filter, now time.Time) (Comparison, error) {
+	recording, incidents, err := readInputs(ctx, s, filter, now)
+	if err != nil {
+		return Comparison{}, err
+	}
+	run := func(p *Policy) (Trace, []Subject, error) {
+		e := newEngine(p, recording.From, recording.To, recording.Warnings)
+		e.unrouted = make(map[string]Subject)
+		e.routed = make(map[string]bool)
+		trace, err := e.simulate(ctx, recording, incidents)
+		return trace, sortedSubjects(e.unrouted), err
+	}
+	var result Comparison
+	result.Baseline, result.BaselineUnrouted, err = run(before)
+	if err != nil {
+		return Comparison{}, fmt.Errorf("baseline: %w", err)
+	}
+	result.Candidate, result.CandidateUnrouted, err = run(after)
+	if err != nil {
+		return Comparison{}, fmt.Errorf("candidate: %w", err)
+	}
+	return result, nil
 }
 
 func readError(err error) error {
@@ -49,18 +90,26 @@ type engine struct {
 	alerts   map[string]history.Change
 	coverage map[string]int
 	members  map[string][]string
+	unrouted map[string]Subject
+	routed   map[string]bool
 }
 
 func newEngine(p *Policy, from, to time.Time, warnings []string) *engine {
 	return &engine{
-		schedule: schedule{trace: Trace{From: from, To: to, Version: p.Version, Warnings: append([]string{}, warnings...), Decisions: []Decision{}}, groups: map[string]*group{}},
+		schedule: schedule{calendar: p.calendar, trace: Trace{From: from, To: to, Version: p.Version, Warnings: append([]string{}, warnings...), Decisions: []Decision{}}, groups: map[string]*group{}},
 		policy:   p, bindings: map[binding]*group{}, alerts: map[string]history.Change{}, coverage: map[string]int{}, members: map[string][]string{},
 	}
 }
 
 func simulate(ctx context.Context, p *Policy, recording replay.Result, incidents []storage.Decision) (Trace, error) {
+	return newEngine(p, recording.From, recording.To, recording.Warnings).simulate(ctx, recording, incidents)
+}
+
+func (e *engine) simulate(ctx context.Context, recording replay.Result, incidents []storage.Decision) (Trace, error) {
+	if err := e.policy.validateIntervals(e.policy.calendar); err != nil {
+		return Trace{}, err
+	}
 	from, to := recording.From, recording.To
-	e := newEngine(p, from, to, recording.Warnings)
 	alerts := append(slices.Clip(recording.Initial), recording.Changes...)
 	// At a shared instant, apply incident coverage and alert changes before deadlines.
 	for len(alerts) > 0 || len(incidents) > 0 || len(e.queue) > 0 {
@@ -120,7 +169,15 @@ func simulate(ctx context.Context, p *Policy, recording replay.Result, incidents
 func (e *engine) applyAlert(ctx context.Context, at time.Time, c history.Change) error {
 	a := c.Alert
 	sub := Subject{ID: a.ID, Name: a.Labels["alertname"], SourceID: a.SourceID, Sequence: c.Sequence}
-	_, err := e.route(ctx, at, "alert", sub, c, a.Status == alert.Firing)
+	selected, err := e.route(ctx, at, "alert", sub, c, a.Status == alert.Firing)
+	if e.unrouted != nil && a.Status == alert.Firing && !e.routed[a.ID] {
+		if selected || e.coverage[a.ID] > 0 {
+			e.routed[a.ID] = true
+			delete(e.unrouted, a.ID)
+		} else {
+			e.unrouted[a.ID] = sub
+		}
+	}
 	return err
 }
 
@@ -167,7 +224,19 @@ func (e *engine) applyIncident(ctx context.Context, at time.Time, d storage.Deci
 
 func (e *engine) route(ctx context.Context, at time.Time, target string, sub Subject, c history.Change, eligible bool) (bool, error) {
 	stopped, selected := false, false
-	for i := range e.policy.Routes {
+	var matches []*dispatch.Route
+	if e.policy.tree != nil && eligible && target == "alert" {
+		matches = e.policy.treeMatches(c.Alert.Labels)
+	}
+	selectedOnly := e.planning && e.policy.tree != nil
+	count := len(e.policy.Routes)
+	if selectedOnly {
+		count = len(matches)
+	}
+	for i := range count {
+		if selectedOnly {
+			i = e.policy.treeIndex[matches[i].Idx]
+		}
 		r := &e.policy.Routes[i]
 		if r.Target != target {
 			continue
@@ -183,6 +252,16 @@ func (e *engine) route(ctx context.Context, at time.Time, target string, sub Sub
 			d.Reason = "Earlier match stopped traversal"
 		case covered && !r.Bypass:
 			d.Reason = "Covered by a routed incident"
+		case r.node != nil:
+			if !selectedOnly {
+				if len(matches) == 0 || matches[0] != r.node {
+					d.Reason = "Not selected by Alertmanager tree"
+					break
+				}
+				matches = matches[1:]
+			}
+			selected = true
+			d.Action, d.Reason = "selected", "Alertmanager tree matched"
 		default:
 			match, err := r.matches(ctx, c)
 			if err != nil {
@@ -197,7 +276,9 @@ func (e *engine) route(ctx context.Context, at time.Time, target string, sub Sub
 				d.Reason = "Matched with incident bypass"
 			}
 			selected, stopped = true, !r.Continue
-			d.GroupID = groupKey(e.policy.Version, r, sub, c.Alert.Labels)
+		}
+		if d.Action == "selected" {
+			d.GroupID = e.policy.groupKey(r, sub, c.Alert.Labels)
 		}
 		if old != nil && old.id != d.GroupID {
 			delete(e.bindings, key)
@@ -219,6 +300,9 @@ func (e *engine) route(ctx context.Context, at time.Time, target string, sub Sub
 			g := e.groups[d.GroupID]
 			if g == nil {
 				g = &group{id: d.GroupID, route: r, index: -1, current: map[string]Subject{}}
+				if r.GroupByAll {
+					g.groupBy = slices.Sorted(maps.Keys(c.Alert.Labels))
+				}
 				e.groups[g.id] = g
 			}
 			if e.planning {

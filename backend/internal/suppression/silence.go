@@ -2,6 +2,7 @@ package suppression
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -45,9 +46,36 @@ type compiledMatcher struct {
 }
 type Matchers []compiledMatcher
 
+var ErrMatcherBudget = errors.New("silence exceeds matcher work budget (256 units)")
+
 func Compile(spec []Matcher) (Matchers, error) {
-	if len(spec) == 0 || len(spec) > 16 {
+	return compileMatchers(spec, false)
+}
+
+func (s Silence) Compile() (Matchers, error) {
+	return compileMatchers(s.Matchers, s.CreatedBy != nil)
+}
+
+func compileMatchers(spec []Matcher, v2 bool) (Matchers, error) {
+	if !v2 && (len(spec) == 0 || len(spec) > 16) {
 		return nil, errors.New("expected 1 to 16 matchers")
+	}
+	if v2 {
+		if len(spec) == 0 {
+			return nil, errors.New("expected at least one matcher")
+		}
+		// Bound repeated evaluation across active alerts before compiling any regex.
+		work := 0
+		for _, m := range spec {
+			if m.Op == "=~" || m.Op == "!~" {
+				work += 8
+			} else {
+				work++
+			}
+			if work > 256 {
+				return nil, ErrMatcherBudget
+			}
+		}
 	}
 	out := make(Matchers, len(spec))
 	for i, m := range spec {
@@ -58,6 +86,11 @@ func Compile(spec []Matcher) (Matchers, error) {
 		switch m.Op {
 		case "=", "!=":
 		case "=~", "!~":
+			if v2 {
+				if _, err := regexp.Compile(m.Value); err != nil {
+					return nil, fmt.Errorf("invalid label matcher %d in set 0: invalid regular expression %q: %w", i, m.Value, err)
+				}
+			}
 			re, err := regexp.Compile("^(?s:" + m.Value + ")$")
 			if err != nil {
 				return nil, errors.New("invalid matcher regular expression")
@@ -91,11 +124,20 @@ func Validate(s Silence) error {
 	if (s.CreatedBy == nil && strings.TrimSpace(s.Comment) == "") || len(s.Comment) > 1024 || !utf8.ValidString(s.Comment) || strings.ContainsRune(s.Comment, 0) {
 		return errors.New("invalid silence comment")
 	}
-	ms, err := Compile(s.Matchers)
+	ms, err := s.Compile()
 	if err != nil {
 		return err
 	}
 	if ms.Matches(nil) {
+		if s.CreatedBy != nil {
+			// Alertmanager v2 counts negative matchers as non-empty.
+			for _, m := range ms {
+				if strings.HasPrefix(m.Op, "!") {
+					return nil
+				}
+			}
+			return errors.New("matcher set 0: at least one matcher must not match the empty string")
+		}
 		return errors.New("at least one matcher must reject an empty label")
 	}
 	return nil

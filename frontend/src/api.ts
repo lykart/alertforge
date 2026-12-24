@@ -1,6 +1,7 @@
 import createClient from 'openapi-fetch'
 import type { components, paths } from './generated/schema'
 import type { Translate } from './i18n'
+import { routePrefix } from './paths'
 
 type Schemas = components['schemas']
 export type Alert = Schemas['Alert']
@@ -13,7 +14,8 @@ let session = new AbortController()
 export const access = { oidc: false, authenticated: false, audit: false }
 
 export async function loadAccess() {
-  const response = await fetch('/auth/session', { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+  if (import.meta.env.MODE === 'demo') return
+  const response = await fetch(`${routePrefix}/auth/session`, { cache: 'no-store', signal: AbortSignal.timeout(5000) })
   if (!response.ok) return
   const settings = await response.json()
   access.oidc = settings.oidc === true
@@ -28,12 +30,15 @@ export function setAuthorization(value: string) {
 }
 
 export const api = createClient<paths>({
-  baseUrl: '',
-  credentials: 'omit',
+  baseUrl: routePrefix,
   cache: 'no-store',
   fetch(request) {
+    if (import.meta.env.MODE === 'demo') return import('./demo').then(module => module.request(request))
     if (authorization) request.headers.set('Authorization', authorization)
-    return fetch(request, { credentials: access.oidc ? 'same-origin' : 'omit', signal: AbortSignal.any([request.signal, session.signal]) })
+    return fetch(request, {
+      credentials: request.headers.has('Authorization') ? 'omit' : 'same-origin',
+      signal: AbortSignal.any([request.signal, session.signal]),
+    })
   },
 })
 

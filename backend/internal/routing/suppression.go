@@ -5,6 +5,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/lykart/alertforge/internal/storage"
@@ -13,7 +14,16 @@ import (
 
 func (p Planner) SuppressionPolicy() *suppression.Policy { return p.Suppression }
 
-func (p Planner) effects(ctx context.Context, at time.Time, inputs map[string]deliveryPayload, incidents []storage.Decision, silences []suppression.Silence) (map[string]suppression.Effect, time.Time, error) {
+func onlyInhibited(effect suppression.Effect) bool {
+	for _, reason := range effect.Reasons {
+		if !strings.HasPrefix(reason, "inhibit:") {
+			return false
+		}
+	}
+	return len(effect.Reasons) > 0
+}
+
+func (p Planner) effects(ctx context.Context, at time.Time, inputs map[string]deliveryPayload, incidents []storage.Decision, silences []suppression.Silence, old checkpoint) (map[string]suppression.Effect, time.Time, error) {
 	var next time.Time
 	effects := map[string]suppression.Effect{}
 	if p.Suppression == nil && len(silences) == 0 {
@@ -39,7 +49,19 @@ func (p Planner) effects(ctx context.Context, at time.Time, inputs map[string]de
 		}
 		subjects = append(subjects, suppression.Subject{ID: id, SourceID: source, Labels: labels})
 	}
-	effects, next = p.Suppression.Evaluate(at, subjects)
+	var resolved []suppression.Subject
+	seen := map[string]bool{}
+	for _, pending := range old.Inhibited {
+		for id, sub := range pending {
+			if _, active := inputs[id]; active || seen[id] {
+				continue
+			}
+			seen[id] = true
+			resolved = append(resolved, suppression.Subject{ID: id, SourceID: sub.SourceID, Labels: old.Inputs[id].Labels})
+		}
+	}
+	effects, next = p.Suppression.EvaluateWithResolved(at, subjects, resolved)
+	subjects = append(subjects, resolved...)
 	remaining := 128 << 20
 	for _, s := range silences {
 		if err := ctx.Err(); err != nil {
@@ -52,7 +74,7 @@ func (p Planner) effects(ctx context.Context, at time.Time, inputs map[string]de
 		case "pending":
 			edge = s.StartsAt
 		case "active":
-			match, err := suppression.Compile(s.Matchers)
+			match, err := s.Compile()
 			if err != nil {
 				return nil, time.Time{}, err
 			}

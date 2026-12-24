@@ -1,5 +1,49 @@
 # Concurrent senders and live delivery
 
+## Follow-up: AlertForge cfa233d
+
+The five scenarios below ran concurrently on the same macOS ARM64 development
+host, using native binaries, standalone SQLite with FULL synchronous writes
+and Alertmanager v0.35.1. These are single trials. See the baseline below
+for workload details. The outbox trace now classifies each member by its
+own `endsAt`, including mixed updates.
+
+| Check | AlertForge 4883829 | AlertForge cfa233d | Alertmanager follow-up |
+|---|---:|---:|---:|
+| Synchronized POSTs accepted first try | 104/640 | 640/640 | 640/640 |
+| Mixed firing coverage | 1,610/2,000 | 2,000/2,000 | 2,000/2,000 |
+| Mixed resolved coverage | 208/1,200 | 1,200/1,200 | 1,200/1,200 |
+| Mixed firing p95 | See below | 1.91 s | 1.91 s |
+| Mixed resolved p95 | See below | 1.93 s | 1.89 s |
+
+Both servers passed all control checks and retained the expected 800 active
+identities and deadlines after 700 mixed POSTs. All 12 burst cells had full
+webhook coverage and matching State. At 100 × 1,000, POST p95 was 9.17 s
+for AlertForge and 0.32 s for Alertmanager; firing webhook p95 was 11.90 s
+and 2.34 s respectively. In the separate retry profile AlertForge accepted
+200/200 on the first attempt; the retry path was not exercised.
+
+| Outage size | Server | Firing POSTs complete | First firing | All firing | All resolved |
+|---:|---|---:|---:|---:|---:|
+| 10,000 | Alertmanager | 0.06 s | 2.01 s | 2.06 s | 4.99 s |
+| 10,000 | AlertForge default | 0.74 s | 3.04 s | 12.05 s | 10.04 s |
+| 10,000 | AlertForge 10 ms | 0.75 s | 3.05 s | 3.15 s | 5.96 s |
+| 50,000 | Alertmanager | 0.28 s | 2.01 s | 2.28 s | 4.96 s |
+| 50,000 | AlertForge default | 12.51 s | 3.33 s | 54.80 s | 55.55 s |
+| 50,000 | AlertForge 10 ms | 12.23 s | 2.86 s | 14.23 s | 17.64 s |
+
+All six outage trials completed without observed duplicates, missing items
+or HTTP errors during measurement. With a single receiver and 50 groups,
+the default 1 s start spacing alone requires at least 49 s between the
+first and last send. The 10 ms setting is for a fast local webhook.
+These results measure first receipt, not exactly-once delivery.
+
+[Bursts](results/cfa233d/burst.json) · [Retry profile](results/cfa233d/retry.json) ·
+[Mixed and trace](results/cfa233d/mixed.json) · [Default](results/cfa233d/storm.json) ·
+[10 ms](results/cfa233d/storm-fast.json)
+
+## Baseline: AlertForge 4883829
+
 AlertForge 4883829 (standalone SQLite) and Alertmanager v0.35.1 on macOS
 ARM64. One fresh local process per cell, synthetic alerts, one loopback
 webhook grouped by `alertname`, 1 s group wait, 2 s group interval, 1 h

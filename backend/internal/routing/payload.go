@@ -4,18 +4,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/lykart/alertforge/internal/notification"
 	"github.com/lykart/alertforge/internal/storage"
 )
 
 type deliveryPayload struct {
 	source       string
-	Labels       map[string]string `json:"labels"`
-	Annotations  map[string]string `json:"annotations"`
-	GeneratorURL string            `json:"generatorURL,omitempty"`
-	StartsAt     time.Time         `json:"startsAt"`
-	EndsAt       time.Time         `json:"endsAt"`
+	Labels       map[string]string             `json:"labels"`
+	Annotations  map[string]string             `json:"annotations"`
+	GeneratorURL string                        `json:"generatorURL,omitempty"`
+	StartsAt     time.Time                     `json:"startsAt"`
+	EndsAt       time.Time                     `json:"endsAt"`
+	MemberCount  int                           `json:"memberCount,omitempty"`
+	IncidentEnd  time.Time                     `json:"incidentEnd,omitzero"`
+	Members      []notification.IncidentMember `json:"members,omitempty"`
 }
 
 func deliveryInputs(alerts []storage.Entry, incidents []storage.Decision) map[string]deliveryPayload {
@@ -51,11 +57,59 @@ func deliveryInputs(alerts []storage.Entry, incidents []storage.Decision) map[st
 	return inputs
 }
 
-func encodePayload(d Decision, r *Route, current, previous map[string]deliveryPayload) (json.RawMessage, error) {
-	return encodeGroup(d, r, current, previous, nil)
+func preview(s string, limit int) string {
+	for i := range s {
+		if limit == 0 {
+			return s[:i] + "…"
+		}
+		limit--
+	}
+	return s
 }
 
-func encodeGroup(d Decision, r *Route, current, previous map[string]deliveryPayload, closed []Subject) (json.RawMessage, error) {
+func isTelegram(id string) bool { return strings.HasPrefix(id, "telegram/") }
+
+func snapshotMembers(inputs, previous map[string]deliveryPayload, incidents []storage.Decision, groups map[string]*group, targets map[string][]string) {
+	selected := make(map[string]bool)
+	for _, g := range groups {
+		r := g.route
+		if r.Target != "incident" {
+			continue
+		}
+		if slices.ContainsFunc(targets[r.Receiver], isTelegram) || slices.ContainsFunc(r.Escalations, func(step Escalation) bool {
+			return slices.ContainsFunc(targets[step.Receiver], isTelegram)
+		}) {
+			for key := range g.current {
+				selected[key] = true
+			}
+		}
+	}
+	for _, d := range incidents {
+		i := d.Incident
+		if !selected[i.ID] {
+			continue
+		}
+		p := inputs[i.ID]
+		p.MemberCount = len(i.Members)
+		// During recovery a member may already have left the active alert set.
+		saved := make(map[string]notification.IncidentMember)
+		for _, m := range previous[i.ID].Members {
+			saved[m.OccurrenceID] = m
+		}
+		for _, m := range i.Members[:min(10, len(i.Members))] {
+			item := saved[m.OccurrenceID]
+			item.OccurrenceID, item.AlertName, item.Instance = m.OccurrenceID, preview(m.AlertName, 96), preview(m.Instance, 96)
+			if a, ok := inputs[m.OccurrenceID]; ok {
+				item.Summary = preview(a.Annotations["summary"], 160)
+				item.Description = preview(a.Annotations["description"], 160)
+			}
+			p.Members = append(p.Members, item)
+		}
+		inputs[i.ID] = p
+	}
+}
+
+func encodeGroup(d Decision, r *Route, current, previous map[string]deliveryPayload, closed []Subject, members bool) (json.RawMessage, error) {
 	inputs := current
 	var end time.Time
 	if d.Action == "resolved" {
@@ -72,6 +126,11 @@ func encodeGroup(d Decision, r *Route, current, previous map[string]deliveryPayl
 			return nil, fmt.Errorf("missing delivery payload for subject %q", subject.ID)
 		}
 		p.EndsAt = end
+		if !members {
+			p.IncidentEnd = time.Time{}
+			p.MemberCount = 0
+			p.Members = nil
+		}
 		alerts = append(alerts, p)
 		if n == 0 {
 			for _, name := range r.GroupBy {
@@ -90,5 +149,6 @@ func encodeGroup(d Decision, r *Route, current, previous map[string]deliveryPayl
 	return json.Marshal(struct {
 		Alerts      []deliveryPayload `json:"alerts"`
 		GroupLabels map[string]string `json:"groupLabels"`
-	}{alerts, group})
+		RouteLabels map[string]string `json:"routeLabels,omitempty"`
+	}{alerts, group, r.Labels})
 }

@@ -18,6 +18,11 @@ import (
 	"github.com/lykart/alertforge/internal/storage"
 )
 
+var (
+	readHandler   = Adapters{}.readHandler
+	publicHandler = Adapters{}.publicHandler
+)
+
 func readRequest(t *testing.T, h http.Handler, path string, want int) []byte {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/"+path, nil)
@@ -42,6 +47,21 @@ func openReader(t *testing.T, c storage.Config) (*storage.Store, http.Handler) {
 		t.Fatal(err)
 	}
 	return s, readHandler(s, p.API, "test")
+}
+
+func TestDisabledPolicies(t *testing.T) {
+	_, h := openReader(t, storage.Config{})
+	var docs map[string]string
+	if err := json.Unmarshal(readRequest(t, h, "policies", 200), &docs); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"correlation", "routing"} {
+		if value, ok := docs[name]; !ok || value != "" {
+			t.Fatalf("unexpected disabled policy: %v", docs)
+		}
+	}
+	readRequest(t, h, "policies?file=other", 400)
+	readRequest(t, readHandler(nil, nil, "test"), "policies", 404)
 }
 
 func TestReadPages(t *testing.T) {

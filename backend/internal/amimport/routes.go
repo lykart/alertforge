@@ -3,21 +3,45 @@ package amimport
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
+	"log/slog"
 	"regexp/syntax"
-	"strconv"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/prometheus/alertmanager/matcher/compat"
 	"go.yaml.in/yaml/v4"
 
 	"github.com/lykart/alertforge/internal/rules"
 )
 
-var matcher = regexp.MustCompile(`^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|!=|=)\s*("(?:[^"\\\r\n]|\\["\\n])*")\s*$`)
+const (
+	MatcherFallback   = "fallback"
+	MatcherClassic    = "classic"
+	MatcherUTF8Strict = "utf8-strict"
+	maxMatcherBytes   = 2048
+)
+
+func (r *Report) matcherParser(mode string) (compat.ParseMatchers, string) {
+	logger := slog.New(slog.DiscardHandler)
+	var parser compat.ParseMatchers
+	var feature string
+	switch mode {
+	case MatcherFallback:
+		parser = compat.FallbackMatchersParser(logger)
+	case MatcherClassic:
+		parser, feature = compat.ClassicMatchersParser(logger), "classic-mode"
+	case MatcherUTF8Strict:
+		parser, feature = compat.UTF8MatchersParser(logger), "utf8-strict-mode"
+	default:
+		return nil, ""
+	}
+	r.add("deployment.matcher_mode", manual, "route matcher parser: "+mode+"; verify deployment flags")
+	return parser, feature
+}
 
 // Check the original pattern before adding the whole-value wrapper.
 func validPattern(value string) bool {
-	if len(value) > 2048 {
+	if len(value) > maxMatcherBytes {
 		return false
 	}
 	_, err := syntax.Parse(value, syntax.Perl)
@@ -46,22 +70,36 @@ func condition(label, op, value string) string {
 	}
 }
 
-func predicate(n *yaml.Node) (string, bool) {
-	var parts []string
+func predicate(n *yaml.Node, parseMatchers compat.ParseMatchers) (string, bool) {
+	var expr strings.Builder
+	appendCondition := func(label, op, value string) bool {
+		if label == "" || !utf8.ValidString(label) || !utf8.ValidString(value) ||
+			strings.HasSuffix(op, "~") && !validPattern(value) {
+			return false
+		}
+		if expr.Len() > 0 {
+			expr.WriteString(" && ")
+		}
+		expr.WriteString(condition(label, op, value))
+		return expr.Len() <= 2048
+	}
 	if m := field(n, "matchers"); m != nil {
 		if m.Kind != yaml.SequenceNode {
 			return "", false
 		}
 		for _, c := range m.Content {
-			p := matcher.FindStringSubmatch(c.Value)
-			if p == nil {
+			if !isString(c) || len(c.Value) > maxMatcherBytes {
 				return "", false
 			}
-			v, err := strconv.Unquote(p[3])
-			if err != nil || strings.HasSuffix(p[2], "~") && !validPattern(v) {
+			ms, err := parseMatchers(c.Value, "config")
+			if err != nil || len(ms) == 0 {
 				return "", false
 			}
-			parts = append(parts, condition(p[1], p[2], v))
+			for _, item := range ms {
+				if !appendCondition(item.Name, item.Type.String(), item.Value) {
+					return "", false
+				}
+			}
 		}
 	}
 	for _, key := range []string{"match", "match_re"} {
@@ -77,29 +115,34 @@ func predicate(n *yaml.Node) (string, bool) {
 			op = "=~"
 		}
 		for i := 0; i < len(m.Content); i += 2 {
-			if !isString(m.Content[i+1]) || op == "=~" && !validPattern(m.Content[i+1].Value) {
+			if !isString(m.Content[i+1]) || !appendCondition(m.Content[i].Value, op, m.Content[i+1].Value) {
 				return "", false
 			}
-			parts = append(parts, condition(m.Content[i].Value, op, m.Content[i+1].Value))
 		}
 	}
-	if len(parts) == 0 {
+	if expr.Len() == 0 {
 		return "true", true
 	}
-	return strings.Join(parts, " && "), true
+	return expr.String(), true
 }
 
 type translator struct {
-	report *Report
-	doc    rules.Document
-	names  map[string]bool
+	report        *Report
+	doc           rules.Document
+	names         map[string]bool
+	parseMatchers compat.ParseMatchers
 }
 
-func (r *Report) translate(root, receivers *yaml.Node) (Report, error) {
+func (r *Report) translate(root, receivers *yaml.Node, parseMatchers compat.ParseMatchers) (Report, error) {
 	if root == nil || receivers == nil || receivers.Kind != yaml.SequenceNode {
 		return r.fail("route", "route and receivers required")
 	}
-	t := translator{r, rules.Document{APIVersion: "alertforge.io/v1alpha1", Kind: "RuleSet"}, map[string]bool{}}
+	t := translator{
+		report:        r,
+		doc:           rules.Document{APIVersion: "alertforge.io/v1alpha1", Kind: "RuleSet"},
+		names:         map[string]bool{},
+		parseMatchers: parseMatchers,
+	}
 	for i, receiver := range receivers.Content {
 		name := field(receiver, "name")
 		if name == nil || name.Value == "" || t.names[name.Value] {
@@ -151,9 +194,9 @@ func (t *translator) visit(n *yaml.Node, path, receiver, guard string) bool {
 	next, fallback := guard, guard
 	for i, child := range children {
 		p := fmt.Sprintf("%s.routes[%d]", path, i)
-		match, ok := predicate(child)
+		match, ok := predicate(child, t.parseMatchers)
 		if !ok {
-			t.report.add(p+".matchers", "unsupported", "use simple quoted matchers or legacy string maps")
+			t.report.add(p+".matchers", "unsupported", "invalid or unsafe matcher, empty matcher string or matcher over 2048 bytes")
 			return false
 		}
 		if !t.visit(child, p, receiver, and(next, match)) {

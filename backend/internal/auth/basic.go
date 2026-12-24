@@ -5,19 +5,18 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"regexp"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
 	"golang.org/x/crypto/bcrypt"
-	"golang.org/x/sys/unix"
 )
 
 const (
 	maxUsersBytes    = 64 << 10
 	maxBasicUsers    = 128
 	maxBasicChecks   = 2
+	minBcryptCost    = 10
 	maxBcryptCost    = 14
 	maxBasicPassword = 72
 )
@@ -33,11 +32,10 @@ type Basic struct {
 }
 
 func LoadBasic(path string) (*Basic, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	file, err := openCredential(path)
 	if err != nil {
 		return nil, errors.New("cannot open users_file")
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
@@ -70,8 +68,8 @@ func LoadBasic(path string) (*Basic, error) {
 			return nil, errors.New("invalid bcrypt hash in users_file")
 		}
 		hash := []byte(value.Value)
-		if cost, err := bcrypt.Cost(hash); err != nil || cost > maxBcryptCost {
-			return nil, errors.New("bcrypt cost in users_file must be between 4 and 14")
+		if cost, err := bcrypt.Cost(hash); err != nil || cost < minBcryptCost || cost > maxBcryptCost {
+			return nil, errors.New("bcrypt cost in users_file must be between 10 and 14")
 		}
 		users[key.Value] = hash
 	}

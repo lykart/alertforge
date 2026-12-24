@@ -185,7 +185,7 @@ func (o *OIDC) callback(w http.ResponseWriter, r *http.Request) {
 	o.sessions[sessionID] = s
 	o.mu.Unlock()
 	setOIDCCookie(w, sessionCookie, sessionID, s.expires)
-	http.Redirect(w, r, "/ui/overview", http.StatusFound)
+	http.Redirect(w, r, r.PathValue("routePrefix")+"/ui/overview", http.StatusFound)
 }
 
 func (o *OIDC) exchange(ctx context.Context, code string, p pendingLogin) (oidcSession, bool) {

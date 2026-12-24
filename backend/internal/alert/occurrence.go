@@ -13,16 +13,26 @@ const (
 
 // Occurrence is a snapshot of one source period. Treat its annotations as immutable.
 type Occurrence struct {
-	Fingerprint  Fingerprint
-	StartsAt     time.Time
-	FirstSeenAt  time.Time
-	LastSeenAt   time.Time
-	ValidUntil   time.Time
-	EndsAt       time.Time
-	Status       Status
-	Annotations  map[string]string
-	GeneratorURL string `json:",omitempty"`
-	Revision     uint64
+	Fingerprint   Fingerprint
+	StartsAt      time.Time
+	ReportedStart time.Time `json:",omitzero"`
+	ImplicitEnd   bool      `json:",omitempty"`
+	FirstSeenAt   time.Time
+	LastSeenAt    time.Time
+	ValidUntil    time.Time
+	EndsAt        time.Time
+	Status        Status
+	Annotations   map[string]string
+	GeneratorURL  string `json:",omitempty"`
+	Revision      uint64
+}
+
+// APIStart preserves the sender's clock without using it as a future period ID.
+func (o Occurrence) APIStart() time.Time {
+	if !o.ReportedStart.IsZero() {
+		return o.ReportedStart
+	}
+	return o.StartsAt
 }
 
 type Change string

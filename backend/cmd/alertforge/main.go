@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -18,10 +19,8 @@ import (
 	"github.com/lykart/alertforge/internal/companion"
 	"github.com/lykart/alertforge/internal/config"
 	"github.com/lykart/alertforge/internal/correlation"
-	"github.com/lykart/alertforge/internal/delivery"
 	"github.com/lykart/alertforge/internal/gateway"
 	"github.com/lykart/alertforge/internal/httpapi"
-	"github.com/lykart/alertforge/internal/incident"
 	"github.com/lykart/alertforge/internal/notification"
 	"github.com/lykart/alertforge/internal/replay"
 	"github.com/lykart/alertforge/internal/routing"
@@ -37,9 +36,10 @@ const usage = `usage: alertforge {serve|validate|migrate} [--config alertforge.y
        alertforge replay [--config alertforge.yaml] --from RFC3339 --to RFC3339 [--source ID] [--label key=value ...]
        alertforge check-rules --rules FILE [--fixtures FILE]
        alertforge correlate --policy FILE [--check | --config alertforge.yaml --at RFC3339]
-       alertforge trace-routes --policy FILE [--check | --config alertforge.yaml --from RFC3339 --to RFC3339]
+       alertforge trace-routes --policy FILE [--suppression FILE] [--matcher-mode MODE] [--check | --config alertforge.yaml --from RFC3339 --to RFC3339]
        alertforge compare --baseline FILE --candidate FILE [--evidence FILE] [--config alertforge.yaml] --from RFC3339 --to RFC3339 [--source ID] [--label key=value ...]
-       alertforge import-alertmanager --root DIR --file FILE --baseline v0.35.1 --amtool PATH [--format json|text]`
+       alertforge import-alertmanager --root DIR --file FILE --baseline v0.35.1 --amtool PATH [--format json|text]
+       alertforge import-alertmanager --file FILE --output NEW_DIRECTORY [--matcher-mode MODE]`
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
@@ -81,10 +81,12 @@ func runCLI(args []string, out io.Writer) error {
 	var from, to, source string
 	var labels []string
 	var comparison comparisonFiles
-	var policyFile, instant string
+	var policyFile, instant, suppressionFile, matcherMode string
 	var check bool
 	if args[0] == "trace-routes" {
 		flags.StringVar(&policyFile, "policy", "", "RoutingPolicy file")
+		flags.StringVar(&suppressionFile, "suppression", "", "named time intervals for Alertmanager routes")
+		flags.StringVar(&matcherMode, "matcher-mode", "fallback", "fallback, classic or utf8-strict")
 		flags.BoolVar(&check, "check", false, "validate routing without opening storage")
 		flags.StringVar(&from, "from", "", "start time (RFC3339)")
 		flags.StringVar(&to, "to", "", "end time (RFC3339)")
@@ -120,11 +122,29 @@ func runCLI(args []string, out io.Writer) error {
 	var plan *comparisonPlan
 	var routes *routing.Policy
 	if args[0] == "trace-routes" {
+		if err := configureMatchers(matcherMode); err != nil {
+			return err
+		}
 		data, err := readInput(policyFile, 256<<10)
 		if err != nil {
 			return fmt.Errorf("--policy: %w", err)
 		}
 		routes, err = routing.Parse(data)
+		if err != nil {
+			return err
+		}
+		var calendar *suppression.Policy
+		if suppressionFile != "" {
+			raw, err := readInput(suppressionFile, 256<<10)
+			if err != nil {
+				return err
+			}
+			calendar, err = suppression.Parse(raw)
+			if err != nil {
+				return err
+			}
+		}
+		routes, err = routes.WithTimeIntervals(calendar)
 		if err != nil {
 			return err
 		}
@@ -170,9 +190,16 @@ func runCLI(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var runtime notificationRuntime
 	var incidents *shadow.Worker
 	var adapters httpapi.Adapters
+	if cfg.Notifications != nil {
+		adapters.NotificationMode = cfg.Notifications.Mode
+	}
+	adapters.RoutePrefix = cfg.Server.RoutePrefix
+	adapters.CORSOrigin = cfg.Server.CORSOrigin
 	adapters.AlertmanagerIngest = cfg.Server.AlertmanagerIngest
+	adapters.ResolveTimeout = cfg.Server.ResolveTimeout
 	adapters.EventStaleAfter = cfg.EventStaleAfter
 	var publisher *companion.Client
 	if g := cfg.Gateway; g != nil && (args[0] == "serve" || args[0] == "validate") {
@@ -193,70 +220,21 @@ func runCLI(args []string, out io.Writer) error {
 		}
 		adapters.Companion = w
 	}
-	var planner storage.NotificationPlanner
-	var sender *delivery.Sender
-	if n := cfg.Notifications; n != nil && (args[0] == "serve" || args[0] == "validate") {
-		data, err := readInput(n.PolicyFile, 256<<10)
+	var publicTLS *tls.Config
+	if args[0] == "serve" || args[0] == "validate" {
+		publicTLS, err = cfg.Server.TLS.Load()
 		if err != nil {
-			return fmt.Errorf("notifications.policy_file: %w", err)
+			return err
 		}
-		p, err := routing.Parse(data)
+		if err := configureMatchers(cfg.Server.MatcherMode); err != nil {
+			return err
+		}
+		current, err := loadNotifications(cfg)
 		if err != nil {
-			return fmt.Errorf("notifications.policy_file: %w", err)
+			return err
 		}
-		plan := routing.Planner{Policy: p, Mode: n.Mode, Gossip: cfg.Cluster != nil}
-		if n.SuppressionFile != "" {
-			raw, err := readInput(n.SuppressionFile, 256<<10)
-			if err != nil {
-				return fmt.Errorf("notifications.suppression_file: %w", err)
-			}
-			plan.Suppression, err = suppression.Parse(raw)
-			if err != nil {
-				return fmt.Errorf("notifications.suppression_file: %w", err)
-			}
-		}
-		if n.Mode == "live" {
-			sender, err = delivery.Load(n.ReceiversFile, n.ExternalURL)
-			if err != nil {
-				return err
-			}
-			plan.Receivers = sender
-			for name := range n.ReceiverIntervals {
-				if len(sender.Targets()[name]) == 0 {
-					return fmt.Errorf("notifications.receiver_intervals: unknown receiver %q", name)
-				}
-			}
-			adapters.ReceiverLabels = sender.ReceiverLabels()
-			if err := plan.Validate(); err != nil {
-				return err
-			}
-		} else {
-			adapters.ReceiverLabels = make(map[string]map[string]string)
-			for _, route := range p.Routes {
-				adapters.ReceiverLabels[route.Receiver] = nil
-				for _, escalation := range route.Escalations {
-					adapters.ReceiverLabels[escalation.Receiver] = nil
-				}
-			}
-		}
-		for _, route := range p.Routes {
-			if route.Target == "alert" && route.Match == "true" && !route.Continue {
-				adapters.DefaultReceiver, adapters.DefaultGroupBy = route.Receiver, route.GroupBy
-				break
-			}
-		}
-		planner = plan.WithCache()
-	}
-	if i := cfg.Incidents; i != nil && (args[0] == "serve" || args[0] == "validate") {
-		data, err := readInput(i.PolicyFile, 256<<10)
-		if err != nil {
-			return fmt.Errorf("incidents.policy_file: %w", err)
-		}
-		p, err := correlation.Parse(data)
-		if err != nil {
-			return fmt.Errorf("incidents.policy_file: %w", err)
-		}
-		incidents = shadow.New(p, incident.Settings{Wait: i.Wait, StableFor: i.StableFor, FlapWindow: i.FlapWindow, FlapTransitions: i.FlapTransitions}, *i.MinMembers)
+		runtime.current = current
+		incidents = current.incidents
 	}
 	if args[0] == "validate" {
 		_, err := fmt.Fprintln(out, "configuration valid")
@@ -340,7 +318,7 @@ func runCLI(args []string, out io.Writer) error {
 	if err := store.ConfigureCompanion(ctx, companionSource); err != nil {
 		return errors.Join(err, store.Close())
 	}
-	if err := store.ConfigureNotifications(ctx, planner, time.Now().UTC()); err != nil {
+	if err := store.ConfigureNotifications(ctx, runtime.current.planner, time.Now().UTC()); err != nil {
 		return errors.Join(errors.New("cannot initialize notification outbox; check policy, schema and queue capacity"), store.Close())
 	}
 	if g := cfg.Gateway; g != nil {
@@ -366,10 +344,16 @@ func runCLI(args []string, out io.Writer) error {
 		}
 		adapters.Cluster = &httpapi.Cluster{
 			Node: cfg.Cluster.Node, Addresses: cluster.peer.Addresses, LastMerge: cluster.lastMerge.Load, Pages: cluster.pages.Load,
-			Failures: cluster.failures.Load, SettleUntil: time.Now().Add(cfg.Cluster.PeerTimeout),
+			Failures: cluster.failures.Load, ClockSkew: cluster.skewed.Load, SettleUntil: time.Now().Add(cfg.Cluster.PeerTimeout),
 		}
 	}
+	live := runtime.current.sender != nil
+	runtime.store = store
+	adapters.Current = runtime.projection
+	adapters.Reload = func(ctx context.Context) error { return runtime.reload(ctx, *path, cfg) }
 	var supervisor sync.WaitGroup
+	stopReload := watchReload(background, adapters.Reload, &supervisor)
+	defer stopReload()
 	supervisor.Go(func() {
 		store.RunCoordinated(background, func(workerCtx context.Context) {
 			var workers sync.WaitGroup
@@ -380,10 +364,10 @@ func runCLI(args []string, out io.Writer) error {
 				workers.Go(func() { w.Run(workerCtx) })
 			}
 			workers.Go(func() { store.Run(workerCtx) })
-			if sender != nil {
+			if live {
 				workers.Go(func() {
 					if cluster == nil {
-						notification.RunLiveWithIntervals(workerCtx, store, sender, cfg.Notifications.MinInterval, nil, cfg.Notifications.ReceiverIntervals)
+						notification.RunLiveWithIntervals(workerCtx, store, &runtime, cfg.Notifications.MinInterval, nil, cfg.Notifications.ReceiverIntervals)
 						return
 					}
 					select {
@@ -391,7 +375,7 @@ func runCLI(args []string, out io.Writer) error {
 						return
 					case <-time.After(time.Until(adapters.Cluster.SettleUntil)):
 					}
-					notification.RunLiveWithIntervals(workerCtx, store, sender, cfg.Notifications.MinInterval, cluster.deliveries, cfg.Notifications.ReceiverIntervals)
+					notification.RunLiveWithIntervals(workerCtx, store, &runtime, cfg.Notifications.MinInterval, cluster.deliveries, cfg.Notifications.ReceiverIntervals)
 				})
 			}
 			if cfg.Notifications != nil && cfg.Notifications.Mode == "test" {
@@ -403,7 +387,7 @@ func runCLI(args []string, out io.Writer) error {
 			workers.Wait()
 		})
 	})
-	err = httpapi.Serve(ctx, cfg.Server.Listen, cfg.Server.InternalListen, version, store, policies, adapters)
+	err = httpapi.Serve(ctx, cfg.Server.Listen, cfg.Server.InternalListen, version, store, policies, adapters, publicTLS)
 	cancel()
 	supervisor.Wait()
 	if cluster != nil {

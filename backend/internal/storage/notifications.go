@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"time"
 
@@ -16,16 +17,66 @@ const (
 	maxPendingNotifications = 10_000
 	maxNotificationBytes    = 64 << 20
 	// Reserve both history events per attempt so a full queue can still drain.
-	notificationReserve = 256*notification.MaxAttempts + 128
+	notificationReserve = 256*notification.MaxFiringAttempts + 128
 )
 
 var ErrNotificationLimit = errors.New("pending notification limit exceeded")
+
+// Only known non-delivery is tracked. Missing evidence (including upgrades)
+// permits a resolution, as does any attempt with an uncertain acknowledgement.
+type unopened map[string]map[string]bool
+
+func endpoint(j notification.Job) string {
+	return j.Receiver + "\x00" + j.Integration
+}
+
+func loadUnopened(ctx context.Context, q *db.Queries, group string) (unopened, error) {
+	raw, err := q.AdapterCheckpoint(ctx, "unopened:"+group)
+	u := unopened{}
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	err = json.Unmarshal([]byte(raw), &u)
+	return u, err
+}
+
+func (u unopened) save(ctx context.Context, q *db.Queries, group string) error {
+	maps.DeleteFunc(u, func(_ string, ids map[string]bool) bool { return len(ids) == 0 })
+	if len(u) == 0 {
+		return q.DeleteUnopened(ctx, group)
+	}
+	data, err := json.Marshal(u)
+	if err != nil {
+		return err
+	}
+	return q.SaveAdapterCheckpoint(ctx, db.SaveAdapterCheckpointParams{Adapter: "unopened:" + group, Snapshot: string(data)})
+}
+
+func mayHaveOpened(ctx context.Context, q *db.Queries, j notification.Job) error {
+	if j.Mode != "live" || j.Action == "resolved" {
+		return nil
+	}
+	u, err := loadUnopened(ctx, q, j.GroupID)
+	if err != nil || len(u[endpoint(j)]) == 0 {
+		return err
+	}
+	for _, sub := range j.Subjects {
+		delete(u[endpoint(j)], sub.ID)
+	}
+	return u.save(ctx, q, j.GroupID)
+}
 
 func saveNotifications(ctx context.Context, q *db.Queries, b notification.Batch) error {
 	if (b.Reset || len(b.Invalidate) > 0) && (b.At.IsZero() || !validTime(b.At)) {
 		return errors.New("invalid notification invalidation time")
 	}
 	if b.Reset {
+		if err := q.DeleteUnopened(ctx, ""); err != nil {
+			return err
+		}
 		if err := q.ResetNotifications(ctx, b.At.UnixNano()); err != nil {
 			return err
 		}
@@ -40,11 +91,17 @@ func saveNotifications(ctx context.Context, q *db.Queries, b notification.Batch)
 				if err := json.Unmarshal([]byte(raw), &j); err != nil {
 					return err
 				}
+				before := j
 				changed, err := j.Prune(stale, b.At)
 				if err != nil {
 					return err
 				}
 				if changed {
+					if before.Status == "sending" {
+						if err := mayHaveOpened(ctx, q, before); err != nil {
+							return err
+						}
+					}
 					if err := updateNotification(ctx, q, j); err != nil {
 						return err
 					}
@@ -59,6 +116,15 @@ func saveNotifications(ctx context.Context, q *db.Queries, b notification.Batch)
 			}
 		}
 	}
+	groups := map[string]unopened{}
+	load := func(group string) (unopened, error) {
+		if u := groups[group]; u != nil {
+			return u, nil
+		}
+		u, err := loadUnopened(ctx, q, group)
+		groups[group] = u
+		return u, err
+	}
 	pending := false
 	for _, j := range b.Jobs {
 		if j.ID == "" || j.GroupID == "" || (j.Status != "pending" && j.Status != "shadow") ||
@@ -70,6 +136,25 @@ func saveNotifications(ctx context.Context, q *db.Queries, b notification.Batch)
 		}
 		if j.UpdatedAt.IsZero() {
 			j.UpdatedAt = j.CreatedAt
+		}
+		if j.Mode == "live" && (len(j.NewSubjects) > 0 || j.Action == "resolved" || j.Action == "update") {
+			u, err := load(j.GroupID)
+			if err != nil {
+				return err
+			}
+			key := endpoint(j)
+			if err := j.OmitUnopened(u[key]); err != nil {
+				return err
+			}
+			if j.Status == "obsolete" {
+				continue
+			}
+			for _, id := range j.NewSubjects {
+				if u[key] == nil {
+					u[key] = make(map[string]bool)
+				}
+				u[key][id] = true
+			}
 		}
 		if j.Status == "pending" {
 			pending = true
@@ -93,6 +178,20 @@ func saveNotifications(ctx context.Context, q *db.Queries, b notification.Batch)
 			Seq: seq, ID: j.ID, GroupID: j.GroupID, Status: j.Status, UpdatedNs: j.UpdatedAt.UnixNano(),
 			DueNs: j.DueAt.UnixNano(), Snapshot: string(data), SizeBytes: int64(len(data)) + notificationReserve,
 		}); err != nil {
+			return err
+		}
+	}
+	for group, keep := range b.Retain {
+		u, err := load(group)
+		if err != nil {
+			return err
+		}
+		for _, ids := range u {
+			maps.DeleteFunc(ids, func(id string, _ bool) bool { return !keep[id] })
+		}
+	}
+	for group, u := range groups {
+		if err := u.save(ctx, q, group); err != nil {
 			return err
 		}
 	}
@@ -135,7 +234,7 @@ func (s *Store) Claim(ctx context.Context, now time.Time, lease time.Duration) (
 	err := transaction(ctx, s.state, func(q *db.Queries) error {
 		// Let expiry commit invalidations first. Claims must drain even when
 		// producing the next batch of timer jobs would exceed capacity.
-		if s.planner != nil {
+		if s.currentPlanner() != nil {
 			due, err := q.SuppressionDue(ctx, now.UnixNano())
 			if err != nil || due {
 				return err
@@ -159,9 +258,12 @@ func (s *Store) Claim(ctx context.Context, now time.Time, lease time.Duration) (
 			}
 			j.UpdatedAt = now.UTC()
 			if j.Status == "sending" {
+				if err := mayHaveOpened(ctx, q, j); err != nil {
+					return err
+				}
 				recordAttempt(&j, j.DueAt, "lease_expired")
 			}
-			if j.Attempts >= notification.MaxAttempts {
+			if j.Attempts >= j.AttemptLimit() {
 				j.Status, j.DueAt = "failed", time.Time{}
 				if err := updateNotification(ctx, q, j); err != nil {
 					return err
@@ -186,7 +288,7 @@ func (s *Store) Current(ctx context.Context, j notification.Job, now time.Time) 
 	if err := checkLeader(ctx, s.state); err != nil {
 		return false, err
 	}
-	if !j.DueAt.After(now) || j.Attempts < 1 || j.Attempts > notification.MaxAttempts {
+	if !j.DueAt.After(now) || j.Attempts < 1 || j.Attempts > j.AttemptLimit() {
 		return false, nil
 	}
 	q := db.New(s.state)
@@ -209,7 +311,7 @@ func (s *Store) Finish(ctx context.Context, token notification.Job, now time.Tim
 	if now.IsZero() || !validTime(now) || (outcome != "delivered" && outcome != "retry" && outcome != "failed") {
 		return errors.New("invalid notification completion")
 	}
-	if token.Attempts < 1 || token.Attempts > notification.MaxAttempts {
+	if token.Attempts < 1 || token.Attempts > token.AttemptLimit() {
 		return nil
 	}
 	return transaction(ctx, s.state, func(q *db.Queries) error {
@@ -227,9 +329,14 @@ func (s *Store) Finish(ctx context.Context, token notification.Job, now time.Tim
 		if err := json.Unmarshal([]byte(row.Snapshot), &j); err != nil {
 			return err
 		}
+		if outcome == "delivered" || token.Uncertain {
+			if err := mayHaveOpened(ctx, q, j); err != nil {
+				return err
+			}
+		}
 		j.DueAt = time.Time{}
 		if outcome == "retry" {
-			if j.Attempts >= notification.MaxAttempts {
+			if j.Attempts >= j.AttemptLimit() {
 				outcome = "failed"
 			} else {
 				j.DueAt = now.UTC().Add(max(notification.Backoff(j.Attempts), min(token.RetryAfter, 24*time.Hour)))

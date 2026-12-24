@@ -17,20 +17,25 @@ type gossipPage struct {
 	Incidents []json.RawMessage `json:"incidents,omitempty"`
 }
 
+// ErrGossipClockSkew means valid heads committed, but the page needs replay.
+var ErrGossipClockSkew = errors.New("gossip heads ahead of local clock")
+
 // Keep each head self-contained even when a peer misses earlier renewals.
 // The fingerprint and period ID are derived; local revisions never travel.
 type compactHead struct {
 	SourceID   string
 	Labels     map[string]string
 	Occurrence struct {
-		StartsAt     time.Time
-		FirstSeenAt  time.Time
-		LastSeenAt   time.Time
-		ValidUntil   time.Time `json:",omitzero"`
-		EndsAt       time.Time `json:",omitzero"`
-		Status       alert.Status
-		Annotations  map[string]string `json:",omitempty"`
-		GeneratorURL string            `json:",omitempty"`
+		StartsAt      time.Time
+		ReportedStart time.Time `json:",omitzero"`
+		ImplicitEnd   bool      `json:",omitempty"`
+		FirstSeenAt   time.Time
+		LastSeenAt    time.Time
+		ValidUntil    time.Time `json:",omitzero"`
+		EndsAt        time.Time `json:",omitzero"`
+		Status        alert.Status
+		Annotations   map[string]string `json:",omitempty"`
+		GeneratorURL  string            `json:",omitempty"`
 	}
 }
 
@@ -82,7 +87,9 @@ func (s *Store) ApplyGossipPage(ctx context.Context, data []byte, version string
 	if s.stateDir == "" || s.state != s.history || at.IsZero() || !validTime(at) || len(data) > 34<<20 || json.Unmarshal(data, &page) != nil || (page.Version != 1 && page.Version != 2) || len(page.Alerts)+len(page.Incidents) > 128 {
 		return errors.New("invalid gossip page")
 	}
-	return transaction(ctx, s.state, func(q *db.Queries) error {
+	var deferred bool
+	cutoff := at.Add(time.Minute)
+	err := transaction(ctx, s.state, func(q *db.Queries) error {
 		if len(page.Alerts) >= 16 {
 			if err := q.PrepareAlertBatch(ctx, true); err != nil {
 				return err
@@ -94,6 +101,17 @@ func (s *Store) ApplyGossipPage(ctx context.Context, data []byte, version string
 			var r Record
 			if err := json.Unmarshal(raw, &r); err != nil {
 				return err
+			}
+			observed := r.Occurrence.LastSeenAt
+			if r.Occurrence.Status == alert.Expired {
+				observed = r.Occurrence.EndsAt
+			}
+			if observed.After(cutoff) {
+				if err := validateGossipAlert(&r, observed, page.Version == 2); err != nil {
+					return err
+				}
+				deferred = true
+				continue
 			}
 			updated, err := s.mergeGossipAlert(ctx, q, r, at, page.Version == 2, &added)
 			if err != nil {
@@ -107,6 +125,13 @@ func (s *Store) ApplyGossipPage(ctx context.Context, data []byte, version string
 				return err
 			}
 			if !s.gossipIncidents || version == "" || i.Version != version {
+				continue
+			}
+			if i.UpdatedAt.After(cutoff) {
+				if !validGossipIncident(i, i.UpdatedAt) {
+					return errGossipIncident
+				}
+				deferred = true
 				continue
 			}
 			if i.State == "resolved" && i.UpdatedAt.Before(at.AddDate(0, 0, -s.retention.OccurrenceDays)) {
@@ -123,4 +148,8 @@ func (s *Store) ApplyGossipPage(ctx context.Context, data []byte, version string
 		}
 		return s.planNotifications(ctx, q, at, changed)
 	})
+	if err == nil && deferred {
+		return ErrGossipClockSkew
+	}
+	return err
 }

@@ -91,6 +91,45 @@ func TestGossipDispatch(t *testing.T) {
 	})
 }
 
+func TestGossipStaggerAcrossReceiverQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		g := NewGossip("b", 2*time.Second, func() []string { return []string{"a", "b"} })
+		var q liveQueue
+		var keys []string
+		for _, name := range []string{"first", "second", "third"} {
+			j := gossipJob()
+			j.ID, j.Route, j.GroupID, j.CreatedAt = name, name, name, time.Now()
+			key, _ := deliveryKeys(j)
+			keys = append(keys, key)
+			q = append(q, dispatchQueue{job: j})
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			RunLiveWithGossip(ctx, q, dispatchSender(func(_ context.Context, j Job) error {
+				t.Errorf("backup overtook the rate-limited sender: %s", j.ID)
+				return nil
+			}), time.Second, g)
+		}()
+		synctest.Wait()
+		time.Sleep(300 * time.Millisecond)
+		for i, key := range keys {
+			g.record(key, q[i].job, time.Now())
+			time.Sleep(time.Second)
+		}
+		time.Sleep(time.Second)
+		cancel()
+		<-done
+		for _, row := range q {
+			if row.job.Status != "delivered" {
+				t.Fatalf("incomplete job %s", row.job.ID)
+			}
+		}
+	})
+}
+
 func TestGossipWait(t *testing.T) {
 	for _, cancelWait := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {

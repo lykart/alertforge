@@ -2,6 +2,15 @@ package db
 
 import "context"
 
+func (q *Queries) DeleteUnopened(ctx context.Context, group string) error {
+	if group == "" {
+		_, err := q.db.ExecContext(ctx, `DELETE FROM adapter_checkpoints WHERE adapter LIKE 'unopened:%'`)
+		return err
+	}
+	_, err := q.db.ExecContext(ctx, `DELETE FROM adapter_checkpoints WHERE adapter = $1`, "unopened:"+group)
+	return err
+}
+
 // Keep retries ahead of later updates for the same endpoint, without
 // blocking the group's other integrations. SQLite accepts JSON as text.
 func (q *Queries) DueNotification(ctx context.Context, now int64, sqlite bool) (string, error) {

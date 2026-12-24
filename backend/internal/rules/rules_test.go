@@ -132,12 +132,19 @@ func TestEvaluationLimits(t *testing.T) {
 	if _, err := set.Evaluate(t.Context(), history.Change{Alert: history.Alert{Labels: labels}}); err == nil || !strings.Contains(err.Error(), "bytes") {
 		t.Fatalf("expected input limit, got %v", err)
 	}
-	annotations := make(map[string]string)
-	for i := range maxEntries + 1 {
-		annotations[fmt.Sprint(i)] = ""
+}
+
+func TestWideAnnotations(t *testing.T) {
+	set, err := Compile(document(Rule{Name: "wide", Match: `annotations["999"] == "present"`}))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := set.Evaluate(t.Context(), history.Change{Alert: history.Alert{Annotations: annotations}}); err == nil || !strings.Contains(err.Error(), "entries") {
-		t.Fatalf("expected entry limit, got %v", err)
+	annotations := make(map[string]string)
+	for i := range 1000 {
+		annotations[fmt.Sprint(i)] = "present"
+	}
+	if got, err := set.Evaluate(t.Context(), history.Change{Alert: history.Alert{Annotations: annotations}}); err != nil || len(got) != 1 {
+		t.Fatalf("wide annotation map: %v, %v", got, err)
 	}
 }
 

@@ -54,6 +54,11 @@ func TestOperationalEndpoints(t *testing.T) {
 		return w.Body.String()
 	}
 	check(http.MethodGet, "/readyz", http.StatusOK)
+	for _, path := range []string{"/-/healthy", "/-/ready"} {
+		check(http.MethodGet, path, http.StatusOK)
+		check(http.MethodHead, path, http.StatusOK)
+		check(http.MethodPost, path, http.StatusMethodNotAllowed)
+	}
 	check(http.MethodPost, "/healthz", http.StatusMethodNotAllowed)
 	check(http.MethodPost, "/api/v2/alerts", http.StatusNotFound)
 	metrics := check(http.MethodGet, "/metrics", http.StatusOK)
@@ -64,6 +69,8 @@ func TestOperationalEndpoints(t *testing.T) {
 		t.Error("missing storage metric")
 	}
 	readyErr = errors.New("private database error")
+	check(http.MethodHead, "/-/ready", http.StatusServiceUnavailable)
+	check(http.MethodGet, "/-/healthy", http.StatusOK)
 	if body := check(http.MethodGet, "/readyz", http.StatusServiceUnavailable); strings.Contains(body, readyErr.Error()) {
 		t.Error("readiness leaked details about the database error")
 	}

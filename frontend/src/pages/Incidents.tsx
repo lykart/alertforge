@@ -1,9 +1,9 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { Activity, ChevronDown, ExternalLink } from 'lucide-react'
+import { Activity, ArrowLeft, ChevronDown, ExternalLink, Link2 } from 'lucide-react'
 import { Dropdown } from '../components/ui/select'
 import { useState } from 'react'
 import { Muted } from '../components/Suppression'
-import { Link } from 'react-router-dom'
+import { Link, useHref, useParams } from 'react-router-dom'
 import { api, unwrap } from '../api'
 import type { components } from '../generated/schema'
 import { useT, type Translate } from '../i18n'
@@ -42,11 +42,13 @@ function useIncidents({ state, id }: { state?: State; id?: string }) {
   return useInfiniteQuery({
     queryKey: ['incidents', { state, id }],
     initialPageParam: undefined as number | undefined,
-    queryFn: async ({ pageParam: after, signal }): Promise<IncidentPage> => {
+    queryFn: async ({ pageParam: after, signal }): Promise<IncidentPage | { data: []; next?: never; notificationMode?: never }> => {
       if (id !== undefined) {
-        return unwrap(await api.GET('/api/v1/incidents/{id}', {
+        const result = await api.GET('/api/v1/incidents/{id}', {
           params: { path: { id }, query: { after, limit: 10 } }, signal,
-        }))
+        })
+        if (after === undefined && result.response.status === 404) return { data: [] }
+        return unwrap(result)
       }
       return unwrap(await api.GET('/api/v1/incidents', {
         params: { query: { state, after, limit: 20 } }, signal,
@@ -118,9 +120,8 @@ function Members({ members }: { members: Incident['members'] }) {
   )
 }
 
-function DecisionHistory({ id }: { id: string }) {
+function DecisionHistory({ request }: { request: ReturnType<typeof useIncidents> }) {
   const t = useT()
-  const request = useIncidents({ id })
   return (
     <section className="min-w-0">
       <h3 className="mb-1 text-sm font-semibold">{t('Decision history', 'История решений')}</h3>
@@ -142,21 +143,54 @@ function DecisionHistory({ id }: { id: string }) {
           </li>
         ))}
       </ol>
-      <PageControls request={request} empty={t('No decisions recorded.', 'Решений пока нет.')} label={t('Load older decisions', 'Загрузить предыдущие решения')} />
+      <PageControls request={request} empty={t('Incident not found.', 'Инцидент не найден.')} label={t('Load older decisions', 'Загрузить предыдущие решения')} />
     </section>
   )
 }
 
-function IncidentRow({ decision }: { decision: Decision }) {
+function InlineHistory({ id }: { id: string }) {
+  const request = useIncidents({ id })
+  return <DecisionHistory request={request} />
+}
+
+function IncidentLinks({ id, detail }: { id: string; detail: boolean }) {
   const t = useT()
-  const [open, setOpen] = useState(false)
+  const path = `/incidents/${encodeURIComponent(id)}`
+  const href = useHref(path)
+  const url = new URL(href, window.location.href).href
+  const [copied, setCopied] = useState<boolean>()
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopied(true)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-3 pt-2">
+      {!detail && <Link className={button} to={path}>{t('Open incident', 'Открыть инцидент')}</Link>}
+      <button className={button} onClick={copy}><Link2 size={15} /> {t('Copy link', 'Скопировать ссылку')}</button>
+      {copied && <span role="status">{t('Link copied', 'Ссылка скопирована')}</span>}
+      {copied === false && <p role="alert">{t('Copy the link manually:', 'Скопируйте ссылку вручную:')} <code className="select-all">{url}</code></p>}
+    </div>
+  )
+}
+
+function IncidentRow({ decision, history }: { decision: Decision; history?: ReturnType<typeof useIncidents> }) {
+  const t = useT()
+  const [expanded, setExpanded] = useState(false)
+  const open = !!history || expanded
+  const Summary = history ? 'div' : 'button'
   const { incident, reason } = decision
   const { id, rule, labels, members, deadline } = incident
   return (
     <li>
-      <button aria-expanded={open} onClick={() => setOpen(!open)}
-        className="flex w-full items-start gap-2 p-3 text-left hover:bg-muted/50 focus-visible:-outline-offset-2">
-        <ChevronDown size={16} className={`mt-0.5 shrink-0 text-muted-foreground ${open ? '' : '-rotate-90'}`} />
+      <Summary aria-expanded={history ? undefined : open} onClick={history ? undefined : () => setExpanded(!open)}
+        className={`flex w-full items-start gap-2 p-3 text-left ${history ? '' : 'hover:bg-muted/50 focus-visible:-outline-offset-2'}`}>
+        {!history && <ChevronDown size={16} className={`mt-0.5 shrink-0 text-muted-foreground ${open ? '' : '-rotate-90'}`} />}
         <span className="grid min-w-0 flex-1 gap-1.5 sm:grid-cols-[1fr_auto] sm:gap-x-4">
           <span className="min-w-0 space-y-1.5">
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -180,7 +214,7 @@ function IncidentRow({ decision }: { decision: Decision }) {
           <b className="block text-base leading-5 font-semibold text-foreground">{members.length}</b>
           {memberLabel(t, members.length)}
         </span>
-      </button>
+      </Summary>
       {open && (
         <div className="mx-3 mb-3 border-l-2 border-primary bg-muted/40">
           <div className="flex flex-wrap gap-x-4 gap-y-1 border-b px-3 py-2 text-muted-foreground">
@@ -189,13 +223,14 @@ function IncidentRow({ decision }: { decision: Decision }) {
             <span>{t('Policy version:', 'Версия политики:')} <code>{incident.version}</code></span>
             <span>{t('Created', 'Создан')} <Timestamp value={incident.createdAt} /></span>
           </div>
+          <IncidentLinks id={id} detail={!!history} />
           <div className="grid gap-4 p-3 md:grid-cols-2">
             <div className="min-w-0">
               {(incident.state === 'recovering' || incident.state === 'resolved') &&
                 <p className="mb-1 text-muted-foreground">{t('Last qualifying snapshot', 'Последний снимок, соответствующий правилу')}</p>}
               <Members members={members} />
             </div>
-            <DecisionHistory id={id} />
+            {history ? <DecisionHistory request={history} /> : <InlineHistory id={id} />}
           </div>
         </div>
       )}
@@ -206,12 +241,33 @@ function IncidentRow({ decision }: { decision: Decision }) {
 export default function Incidents() {
   const t = useT()
   const zoneLabel = useZoneLabel()
+  const { id } = useParams()
   const [state, setState] = useState<State>()
-  const request = useIncidents({ state })
+  const request = useIncidents(id ? { id } : { state })
+  if (id) {
+    const latest = request.data?.pages[0].data[0]
+    return (
+      <div className="space-y-3">
+        <Link to="/incidents" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
+          <ArrowLeft size={15} /> {t('Back to incidents', 'К списку инцидентов')}
+        </Link>
+        <Heading title={t('Incident details', 'Об инциденте')} request={request}
+          notificationMode={request.data?.pages[0]?.notificationMode}
+          description={`${t('Latest recorded snapshot', 'Последний сохранённый снимок')} · ${zoneLabel}`} />
+        {latest ? (
+          <ul className={`${panel} text-xs wrap-anywhere`}>
+            <IncidentRow key={id} decision={latest} history={request} />
+          </ul>
+        ) : <Feedback request={request} empty={t('Incident not found.', 'Инцидент не найден.')} />}
+      </div>
+    )
+  }
   const decisions = request.data?.pages.flatMap(page => page.data) ?? []
   return (
     <div className="space-y-4">
-      <Heading title={t('Incidents', 'Инциденты')} description={t('Shadow mode: incident decisions do not send notifications.', 'Теневой режим: решения по инцидентам не вызывают отправку уведомлений.')} request={request} />
+      <Heading title={t('Incidents', 'Инциденты')} request={request}
+        notificationMode={request.data?.pages[0]?.notificationMode}
+        description={t('Incident history, grouped alerts and changes in status.', 'История инцидентов, объединённые алерты и изменения статуса.')} />
       <section className={`${panel} text-xs wrap-anywhere`}>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/50 px-3 py-2">
           <label className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium">

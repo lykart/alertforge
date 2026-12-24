@@ -38,7 +38,7 @@ func (c *Config) validateAccess() error {
 	}
 	a := c.Auth
 	oidc := false
-	for _, p := range []*Policy{a.Default, a.Ingest, a.UI, a.API, a.Metrics, a.Probes, a.Silences, a.Audit} {
+	for _, p := range []*Policy{a.Default, a.Ingest, a.UI, a.API, a.Metrics, a.Probes, a.Silences, a.Audit, a.Reload} {
 		if p == nil {
 			continue
 		}
@@ -77,8 +77,8 @@ func (c *Config) validateAccess() error {
 		}
 	}
 	redirect, _ := url.Parse(o.RedirectURL)
-	if redirect.EscapedPath() != "/auth/callback" {
-		return errors.New("oidc.redirect_url requires /auth/callback")
+	if redirect.EscapedPath() != c.Server.RoutePrefix+"/auth/callback" {
+		return errors.New("oidc.redirect_url requires /auth/callback under server.route_prefix")
 	}
 	return nil
 }

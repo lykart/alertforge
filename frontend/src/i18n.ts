@@ -4,6 +4,10 @@ export type Language = 'en' | 'ru'
 export type Translate = (english: string, russian: string) => string
 
 export function initialLanguage(): Language {
+  if (import.meta.env.MODE === 'demo') {
+    const language = new URLSearchParams(location.search).get('lang')
+    if (language === 'en' || language === 'ru') return language
+  }
   try {
     const saved = localStorage.getItem('language')
     if (saved === 'en' || saved === 'ru') return saved

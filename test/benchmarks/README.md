@@ -203,6 +203,13 @@ revision. From the repository root, set `BENCH` to their directory and
 directory. The paced run takes about ten minutes for both processes; use
 `--seconds 3600` for an hour per server.
 
+For a 24-hour standalone soak, use `--optimized --af-only --sizes 10000
+--seconds 86400`. After population the client rotates through ten batches
+of 1,000 identities, scheduling one POST each second. It completes whole
+sweeps (at least three), reports progress each minute and checks the final
+deadlines and journal size. Use `batch_seconds` for request latency;
+multi-batch sweep wall time includes pacing.
+
 ```sh
 task frontend:build
 CGO_ENABLED=0 go -C backend build -trimpath \

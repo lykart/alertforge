@@ -61,7 +61,6 @@ func (r *Report) assess(cfg *yaml.Node, check referenceCheck) bool {
 	}
 	r.add("receivers", "unsupported", "integration defaults, fan-out, filtering, retries and resolved delivery are not simulated")
 	r.add("templates", "unsupported", "built-in and custom notification rendering is not simulated")
-	r.add("deployment.matcher_mode", manual, "verify default fallback versus classic or UTF-8 strict parsing")
 	r.add("deployment.web", manual, "web configuration is outside the main YAML")
 	r.add("deployment.flags", manual, "verify runtime flags, retention and topology separately")
 	return valid

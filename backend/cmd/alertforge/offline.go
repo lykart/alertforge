@@ -7,8 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"time"
+
+	"github.com/prometheus/alertmanager/featurecontrol"
+	"github.com/prometheus/alertmanager/matcher/compat"
 
 	"github.com/lykart/alertforge/internal/amimport"
 	"github.com/lykart/alertforge/internal/comparison"
@@ -77,15 +81,38 @@ func (p *comparisonPlan) run(ctx context.Context, recording replay.Result, out i
 	return json.NewEncoder(out).Encode(report)
 }
 
+// The upstream parser is process-wide. Set it before starting any workers.
+func configureMatchers(mode string) error {
+	var feature string
+	switch mode {
+	case "", amimport.MatcherFallback:
+	case amimport.MatcherClassic:
+		feature = featurecontrol.FeatureClassicMode
+	case amimport.MatcherUTF8Strict:
+		feature = featurecontrol.FeatureUTF8StrictMode
+	default:
+		return errors.New("expected matcher mode fallback, classic or utf8-strict")
+	}
+	logger := slog.New(slog.DiscardHandler)
+	flags, err := featurecontrol.NewFlags(logger, feature)
+	if err != nil {
+		return err
+	}
+	compat.InitFromFlags(logger, flags)
+	return nil
+}
+
 func offlineCommand(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	var path, fixtures, root, filename, version, tool, format string
+	var path, fixtures, root, filename, version, tool, format, output, mode string
 	if args[0] == "check-rules" {
 		flags.StringVar(&path, "rules", "", "RuleSet file")
 		flags.StringVar(&fixtures, "fixtures", "", "optional RuleTests file")
 	} else {
 		flags.StringVar(&root, "root", "", "source configuration directory")
-		flags.StringVar(&filename, "file", "", "relative configuration file")
+		flags.StringVar(&filename, "file", "", "configuration file (relative to --root if supplied)")
+		flags.StringVar(&output, "output", "", "write a private migration directory including receiver credentials")
+		flags.StringVar(&mode, "matcher-mode", amimport.MatcherFallback, "fallback, classic or utf8-strict")
 		flags.StringVar(&version, "baseline", "", "upstream version (v0.35.1)")
 		flags.StringVar(&tool, "amtool", "", "path to pinned amtool executable")
 		flags.StringVar(&format, "format", "json", "json or text")
@@ -121,10 +148,23 @@ func offlineCommand(args []string, out io.Writer) error {
 		_, err = fmt.Fprintln(out, "rules valid")
 		return err
 	}
+	if output != "" {
+		if filename == "" || format != "json" || tool != "" || version != "" && version != "v0.35.1" {
+			return errors.New(usage)
+		}
+		if err := configureMatchers(mode); err != nil {
+			return err
+		}
+		report, err := amimport.Bundle(root, filename, output, mode)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(report)
+	}
 	if root == "" || filename == "" || version == "" || tool == "" || (format != "text" && format != "json") {
 		return errors.New(usage)
 	}
-	report, err := amimport.Import(ctx, root, filename, version, tool)
+	report, err := amimport.ImportWithMatcherMode(ctx, root, filename, version, tool, mode)
 	var writeErr error
 	if format == "text" {
 		_, writeErr = fmt.Fprintln(out, report.Text())

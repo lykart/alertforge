@@ -5,12 +5,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"maps"
 	"sync"
 	"time"
 
 	"github.com/hashicorp/memberlist"
 )
+
+// ErrDeferred requests a later replay without blocking subsequent pages.
+var ErrDeferred = errors.New("delta contains deferred heads")
 
 // Deltas optionally supplements State. ReadDelta returns an empty page at
 // the head. Nonempty pages (up to 34 MiB) must advance next and tolerate
@@ -129,6 +133,35 @@ type assembly struct {
 
 type assemblies map[session]*assembly
 
+// One bookmark per peer bounds memory even when an entire peer is ahead.
+type deltaCursor struct {
+	after, bookmark, highWater int64
+	retry                      time.Time
+}
+
+func (c *deltaCursor) advance(next int64, err error, now time.Time) bool {
+	if errors.Is(err, ErrDeferred) {
+		if c.retry.IsZero() {
+			c.bookmark, c.retry = c.after, now.Add(30*time.Second)
+		}
+	} else if err != nil {
+		return false
+	}
+	if c.after < c.highWater && next >= c.highWater && !c.retry.IsZero() {
+		c.retry = now.Add(30 * time.Second)
+	}
+	c.after = next
+	return true
+}
+
+func (c *deltaCursor) replay(now time.Time) bool {
+	if c.retry.IsZero() || now.Before(c.retry) || c.after < c.highWater {
+		return false
+	}
+	c.highWater, c.after, c.retry = c.after, c.bookmark, time.Time{}
+	return true
+}
+
 func (pending assemblies) collect(f frame) []byte {
 	if f.size() <= fragmentSize {
 		delete(pending, f.From)
@@ -168,7 +201,7 @@ func (x *exchange) run(ctx context.Context, p *Peer, state Deltas) {
 	defer ticker.Stop()
 	var sends sync.WaitGroup
 	defer sends.Wait()
-	cursors := make(map[session]int64)
+	cursors := make(map[session]*deltaCursor)
 	partial := make(assemblies)
 	busy := make(map[session]bool)
 	done := make(chan header, 2)
@@ -182,7 +215,7 @@ func (x *exchange) run(ctx context.Context, p *Peer, state Deltas) {
 		capabilities = compact
 	}
 	request := func(id session, node *memberlist.Node) {
-		h := header{From: x.id, To: id, After: cursors[id], Batch: capabilities}
+		h := header{From: x.id, To: id, After: cursors[id].after, Batch: capabilities}
 		select {
 		case requests <- struct{}{}:
 			sends.Go(func() {
@@ -215,7 +248,7 @@ func (x *exchange) run(ctx context.Context, p *Peer, state Deltas) {
 			}
 		case now := <-ticker.C:
 			nodes := p.nodes.targets()
-			maps.DeleteFunc(cursors, func(id session, _ int64) bool { return nodes[id] == nil })
+			maps.DeleteFunc(cursors, func(id session, _ *deltaCursor) bool { return nodes[id] == nil })
 			maps.DeleteFunc(sleeping, func(id session, until time.Time) bool {
 				return nodes[id] == nil || !now.Before(until)
 			})
@@ -224,6 +257,12 @@ func (x *exchange) run(ctx context.Context, p *Peer, state Deltas) {
 				return nodes[id] == nil || !now.Before(a.expires)
 			})
 			for id, node := range nodes {
+				if cursors[id] == nil {
+					cursors[id] = &deltaCursor{}
+				}
+				if partial[id] == nil && cursors[id].replay(now) {
+					delete(sleeping, id)
+				}
 				if id != x.id && partial[id] == nil && sleeping[id].IsZero() {
 					request(id, node)
 				}
@@ -241,11 +280,14 @@ func (x *exchange) run(ctx context.Context, p *Peer, state Deltas) {
 				respond(f.header, node)
 				continue
 			}
-			if f.After != cursors[id] {
+			cursor := cursors[id]
+			if cursor == nil || f.After != cursor.after {
 				continue
 			}
 			if f.Size == 0 {
 				if f.Index == idle {
+					// Retention can remove the previous high water mark.
+					cursor.highWater = cursor.after
 					sleeping[id] = time.Now().Add(idleInterval)
 				} else if !sleeping[id].IsZero() {
 					delete(sleeping, id)
@@ -258,8 +300,7 @@ func (x *exchange) run(ctx context.Context, p *Peer, state Deltas) {
 			if data != nil && f.Size&compressed != 0 {
 				data = unpackPage(data)
 			}
-			if data != nil && state.ApplyDelta(ctx, data) == nil {
-				cursors[id] = f.Next
+			if data != nil && cursor.advance(f.Next, state.ApplyDelta(ctx, data), time.Now()) {
 				request(id, node)
 			}
 		}

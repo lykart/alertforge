@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -56,6 +57,11 @@ func handler(ctx context.Context, version string, store backend, policies auth.P
 	build.Set(1)
 	registry.MustRegister(build, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}), store.Collector())
 	if c := adapters.Cluster; c != nil {
+		if c.ClockSkew != nil {
+			registry.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{
+				Name: "alertforge_gossip_clock_skew_total", Help: "Gossip batches with data more than one minute ahead of the local clock.",
+			}, func() float64 { return float64(c.ClockSkew()) }))
+		}
 		registry.MustRegister(
 			prometheus.NewCounterFunc(prometheus.CounterOpts{Name: "alertforge_gossip_pages_applied_total", Help: "Successfully applied incremental state pages."}, func() float64 { return float64(c.Pages()) }),
 			prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "alertforge_gossip_members", Help: "Locally visible live gossip members including this node."}, func() float64 { return float64(len(c.Addresses())) }),
@@ -65,14 +71,31 @@ func handler(ctx context.Context, version string, store backend, policies auth.P
 	}
 
 	mux := http.NewServeMux()
+	if policies.Reload != nil && adapters.Reload != nil {
+		mux.Handle("POST /-/reload", protect(policies.Reload, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+				http.Error(w, "browser reload denied", http.StatusForbidden)
+				return
+			}
+			if err := adapters.Reload(r.Context()); err != nil {
+				slog.Error("reload rejected", "reason", err)
+				http.Error(w, "reload failed", http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		})))
+	}
 	if policies.Ingest != nil {
-		mux.Handle("POST /api/v2/alerts", newIngest(store, policies.Ingest, registry, adapters.AlertmanagerIngest))
+		mux.Handle("POST /api/v2/alerts", newIngest(store, policies.Ingest, registry, adapters))
 	}
 	mux.Handle("GET /metrics", protect(policies.Metrics, promhttp.HandlerFor(registry, promhttp.HandlerOpts{MaxRequestsInFlight: 4})))
-	mux.Handle("GET /healthz", protect(policies.Probes, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	health := protect(policies.Probes, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-	})))
-	mux.Handle("GET /readyz", protect(policies.Probes, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.Handle("GET /healthz", health)
+	mux.Handle("GET /-/healthy", health)
+	ready := protect(policies.Probes, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if ctx.Err() != nil {
 			http.Error(w, "shutting down", http.StatusServiceUnavailable)
 			return
@@ -84,7 +107,9 @@ func handler(ctx context.Context, version string, store backend, policies auth.P
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-	})))
+	}))
+	mux.Handle("GET /readyz", ready)
+	mux.Handle("GET /-/ready", ready)
 	return mux
 }
 
@@ -104,12 +129,12 @@ type serverStore interface {
 	eventStore
 }
 
-func Serve(ctx context.Context, address, internal, version string, store serverStore, policies auth.Policies, adapters Adapters) error {
+func Serve(ctx context.Context, address, internal, version string, store serverStore, policies auth.Policies, adapters Adapters, publicTLS *tls.Config) error {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
 	}
-	services, public := adapters.routes(handler(ctx, version, store, policies, adapters), publicHandler(store, policies, version), policies)
+	services, public := adapters.routes(handler(ctx, version, store, policies, adapters), adapters.publicHandler(store, policies, version), policies)
 	writes, reads := http.NewServeMux(), http.NewServeMux()
 	writes.Handle("/", services)
 	reads.Handle("/", public)
@@ -121,7 +146,7 @@ func Serve(ctx context.Context, address, internal, version string, store serverS
 		registerV2Silences(reads, s, policies)
 	}
 	if active, ok := store.(activeStore); ok && policies.API != nil {
-		registerActive(reads, active, policies.API, adapters.ReceiverLabels)
+		registerActive(reads, active, policies.API, adapters)
 	}
 	listeners := []net.Listener{listener}
 	if internal != "" {
@@ -131,10 +156,10 @@ func Serve(ctx context.Context, address, internal, version string, store serverS
 		}
 		listeners = append(listeners, second)
 	}
-	return serveListeners(ctx, version, writes, reads, listeners)
+	return serveListeners(ctx, version, writes, reads, listeners, adapters, publicTLS)
 }
 
-func serveListeners(ctx context.Context, version string, services, public http.Handler, listeners []net.Listener) error {
+func serveListeners(ctx context.Context, version string, services, public http.Handler, listeners []net.Listener, adapters Adapters, publicTLS *tls.Config) error {
 	if len(listeners) == 1 {
 		mux := http.NewServeMux()
 		mux.Handle("POST /api/v1/events", services)
@@ -146,6 +171,8 @@ func serveListeners(ctx context.Context, version string, services, public http.H
 		mux.Handle("GET /api/v2/receivers", public)
 		mux.Handle("/auth/", public)
 		mux.Handle("/api/v1/", public)
+		mux.Handle("GET /{$}", public)
+		mux.Handle("/ui", public)
 		mux.Handle("/ui/", public)
 		mux.Handle("/", services)
 		services = mux
@@ -154,13 +181,21 @@ func serveListeners(ctx context.Context, version string, services, public http.H
 	done := make(chan error, len(servers))
 	for i, listener := range listeners {
 		h := services
-		if len(listeners) == 2 && i == 0 {
-			h = public
+		if i == 0 {
+			if len(listeners) == 2 {
+				h = public
+			}
+			h = adapters.webHandler(h)
 		}
 		server := newServer(h)
 		servers[i] = server
 		slog.Info("listening", "address", listener.Addr().String(), "version", version)
-		go func() { done <- server.Serve(listener) }()
+		if i == 0 && publicTLS != nil {
+			server.TLSConfig = publicTLS
+			go func() { done <- server.ServeTLS(listener, "", "") }()
+		} else {
+			go func() { done <- server.Serve(listener) }()
+		}
 	}
 
 	var err error

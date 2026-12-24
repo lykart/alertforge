@@ -12,10 +12,12 @@ import (
 )
 
 type Policy struct {
-	APIVersion   string        `yaml:"apiVersion" json:"apiVersion"`
-	Kind         string        `yaml:"kind" json:"kind"`
-	InhibitRules []InhibitRule `yaml:"inhibit_rules" json:"inhibitRules"`
-	Schedules    []Schedule    `yaml:"schedules" json:"schedules"`
+	APIVersion    string         `yaml:"apiVersion" json:"apiVersion"`
+	Kind          string         `yaml:"kind" json:"kind"`
+	InhibitRules  []InhibitRule  `yaml:"inhibit_rules" json:"inhibitRules"`
+	Schedules     []Schedule     `yaml:"schedules" json:"schedules"`
+	TimeIntervals []TimeInterval `yaml:"time_intervals,omitempty" json:"timeIntervals,omitempty"`
+	intervals     map[string]*TimeInterval
 }
 
 type InhibitRule struct {
@@ -50,8 +52,13 @@ func Parse(data []byte) (*Policy, error) {
 	if err := checkNode(root.Content[0], "document"); err != nil {
 		return nil, err
 	}
-	p := &Policy{InhibitRules: []InhibitRule{}, Schedules: []Schedule{}}
-	if err := root.Load(p, yaml.WithKnownFields(), yaml.WithUniqueKeys()); err != nil {
+	var config struct {
+		Policy            `yaml:",inline"`
+		MuteTimeIntervals []TimeInterval `yaml:"mute_time_intervals"`
+	}
+	p := &config.Policy
+	p.InhibitRules, p.Schedules = []InhibitRule{}, []Schedule{}
+	if err := root.Load(&config, yaml.WithKnownFields(), yaml.WithUniqueKeys()); err != nil {
 		return nil, fmt.Errorf("invalid suppression policy: %w", err)
 	}
 	if p.APIVersion != "alertforge.io/v1alpha1" || p.Kind != "SuppressionPolicy" {
@@ -68,6 +75,17 @@ func Parse(data []byte) (*Policy, error) {
 			return nil, fmt.Errorf("inhibit_rules[%d]: %w", i, err)
 		}
 	}
+	p.TimeIntervals = append(p.TimeIntervals, config.MuteTimeIntervals...)
+	if len(p.TimeIntervals) > 0 {
+		p.intervals = make(map[string]*TimeInterval, len(p.TimeIntervals))
+		for i := range p.TimeIntervals {
+			interval := &p.TimeIntervals[i]
+			if interval.Name == "" || p.intervals[interval.Name] != nil {
+				return nil, fmt.Errorf("time_intervals[%d]: empty or duplicate name", i)
+			}
+			p.intervals[interval.Name] = interval
+		}
+	}
 	clear(seen)
 	for i := range p.Schedules {
 		s := &p.Schedules[i]
@@ -75,7 +93,7 @@ func Parse(data []byte) (*Policy, error) {
 			return nil, fmt.Errorf("schedules[%d]: invalid or duplicate name", i)
 		}
 		seen[s.Name] = true
-		if err := s.compile(); err != nil {
+		if err := s.compile(p); err != nil {
 			return nil, fmt.Errorf("schedules[%d]: %w", i, err)
 		}
 	}
@@ -113,6 +131,9 @@ func checkNode(n *yaml.Node, field string) error {
 			}
 		}
 	case yaml.ScalarNode:
+		if n.ShortTag() == "!!int" && (field == "days_of_month" || field == "months" || field == "years") {
+			return nil
+		}
 		if n.ShortTag() == "!!str" && (field != "repeat_interval" || n.Value != "") {
 			return nil
 		}
@@ -151,20 +172,30 @@ func (p *Policy) CanInhibit(labels map[string]string) bool {
 }
 
 func (p *Policy) Evaluate(at time.Time, subjects []Subject) (map[string]Effect, time.Time) {
+	return p.EvaluateWithResolved(at, subjects, nil)
+}
+
+// Resolved targets are checked for suppression but cannot inhibit active alerts.
+func (p *Policy) EvaluateWithResolved(at time.Time, subjects, resolved []Subject) (map[string]Effect, time.Time) {
+	sources := subjects
+	subjects = append(subjects, resolved...)
 	effects := make(map[string]Effect, len(subjects))
 	var next time.Time
 	if p == nil {
 		return effects, next
 	}
 	for i := range p.InhibitRules {
-		p.InhibitRules[i].apply(subjects, effects)
+		rule := &p.InhibitRules[i]
+		rule.apply(sources, subjects, func(id, _ string) {
+			e := effects[id]
+			e.Reasons = append(e.Reasons, "inhibit:"+rule.Name)
+			effects[id] = e
+		})
 	}
-	if len(p.Schedules) > 0 {
-		next = at.UTC().Truncate(time.Minute).Add(time.Minute)
-	}
+	next = p.NextChange(at)
 	open := make([]bool, len(p.Schedules))
 	for i := range p.Schedules {
-		open[i] = p.Schedules[i].contains(at)
+		open[i] = p.Schedules[i].contains(p, at)
 	}
 	for _, subject := range subjects {
 		e := effects[subject.ID]
@@ -188,23 +219,42 @@ func (r *InhibitRule) key(s Subject) inhibitionKey {
 	return inhibitionKey{s.SourceID, string(values)}
 }
 
-func (r *InhibitRule) apply(subjects []Subject, effects map[string]Effect) {
+// Inhibitors returns one active source per target, using the first matching rule.
+func (p *Policy) Inhibitors(subjects []Subject) map[string]string {
+	out := make(map[string]string)
+	for i := range p.InhibitRules {
+		p.InhibitRules[i].apply(subjects, subjects, func(target, source string) {
+			if _, found := out[target]; !found {
+				out[target] = source
+			}
+		})
+	}
+	return out
+}
+
+func (r *InhibitRule) apply(sources, subjects []Subject, inhibit func(target, source string)) {
 	// A dual match can only be inhibited by a source that is not itself a target.
-	sourceOnly := make(map[inhibitionKey]bool)
-	for _, s := range subjects {
+	type candidate struct {
+		id        string
+		exclusive bool
+	}
+	index := make(map[inhibitionKey]candidate)
+	for _, s := range sources {
 		if r.source.Matches(s.Labels) {
 			key := r.key(s)
-			sourceOnly[key] = sourceOnly[key] || !r.target.Matches(s.Labels)
+			prev, found := index[key]
+			exclusive := !r.target.Matches(s.Labels)
+			if !found || exclusive && !prev.exclusive || exclusive == prev.exclusive && s.ID < prev.id {
+				index[key] = candidate{s.ID, exclusive}
+			}
 		}
 	}
 	for _, s := range subjects {
 		if !r.target.Matches(s.Labels) {
 			continue
 		}
-		if exclusive, found := sourceOnly[r.key(s)]; found && (exclusive || !r.source.Matches(s.Labels)) {
-			e := effects[s.ID]
-			e.Reasons = append(e.Reasons, "inhibit:"+r.Name)
-			effects[s.ID] = e
+		if source, found := index[r.key(s)]; found && (source.exclusive || !r.source.Matches(s.Labels)) {
+			inhibit(s.ID, source.id)
 		}
 	}
 }

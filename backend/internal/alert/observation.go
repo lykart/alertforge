@@ -12,14 +12,15 @@ func OpenEnded() time.Time { return time.Unix(0, 1<<63-1).UTC() }
 
 // Observation separates a firing lease from an explicit resolution.
 type Observation struct {
-	Fingerprint  Fingerprint
-	Status       Status
-	StartsAt     time.Time
-	ObservedAt   time.Time
-	ValidUntil   time.Time
-	EndsAt       time.Time
-	Annotations  map[string]string
-	GeneratorURL string `json:",omitempty"`
+	Fingerprint   Fingerprint
+	Status        Status
+	StartsAt      time.Time
+	ReportedStart time.Time `json:",omitzero"`
+	ObservedAt    time.Time
+	ValidUntil    time.Time
+	EndsAt        time.Time
+	Annotations   map[string]string
+	GeneratorURL  string `json:",omitempty"`
 }
 
 func (o Observation) normalize(timeout time.Duration) (Observation, error) {

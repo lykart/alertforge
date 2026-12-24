@@ -1,0 +1,27 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      SITE: ${SITE:-localhost}
+    ports:
+      - "${HTTPS_BIND:-127.0.0.1:8443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy-config:/config
+
+  alertforge:
+    image: ${ALERTFORGE_IMAGE:-alertforge:dev}
+    restart: unless-stopped
+    read_only: true
+    stop_grace_period: 30s
+    volumes:
+      - ./alertforge.yaml:/alertforge.yaml:ro
+      - ./secrets:/run/secrets:ro
+      - data1:/data
+
+volumes:
+  certificates:
+  caddy-config:
+  data1:

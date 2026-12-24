@@ -9,15 +9,36 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/prometheus/alertmanager/template"
+
 	"github.com/lykart/alertforge/internal/auth"
 	"github.com/lykart/alertforge/internal/companion"
 	"github.com/lykart/alertforge/internal/gateway"
+	"github.com/lykart/alertforge/internal/suppression"
 )
 
+type PolicyDocuments struct {
+	Correlation         string               `json:"correlation"`
+	Routing             string               `json:"routing"`
+	CorrelationOverview *CorrelationOverview `json:"correlationOverview,omitempty"`
+	RoutingOverview     *RoutingOverview     `json:"routingOverview,omitempty"`
+}
+
 type Adapters struct {
+	Policies           PolicyDocuments
+	Calendar           *suppression.Policy
+	NotificationMode   string
+	RoutePrefix        string
+	CORSOrigin         string
+	Reload             func(context.Context) error
+	Current            func() Adapters
 	Cluster            *Cluster
 	AlertmanagerIngest bool
+	ResolveTimeout     time.Duration
 	ReceiverLabels     map[string]map[string]string
+	ReceiverOrder      []string
+	PublicConfig       string
+	RouteTemplates     *template.Template
 	DefaultReceiver    string
 	DefaultGroupBy     []string
 	EventStaleAfter    time.Duration
@@ -31,6 +52,7 @@ type Cluster struct {
 	Addresses   func() map[string]string
 	LastMerge   func() int64
 	Failures    func() uint64
+	ClockSkew   func() uint64
 	SettleUntil time.Time
 }
 

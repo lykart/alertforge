@@ -3,20 +3,87 @@ package suppression
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata"
+
+	"github.com/prometheus/alertmanager/timeinterval"
 )
+
+type TimeInterval struct {
+	Name          string                      `yaml:"name" json:"name"`
+	TimeIntervals []timeinterval.TimeInterval `yaml:"time_intervals" json:"timeIntervals"`
+}
+
+func (p *Policy) interval(name string) *TimeInterval {
+	if p == nil {
+		return nil
+	}
+	if p.intervals != nil {
+		return p.intervals[name]
+	}
+	for i := range p.TimeIntervals {
+		if p.TimeIntervals[i].Name == name {
+			return &p.TimeIntervals[i]
+		}
+	}
+	return nil
+}
+
+func (p *Policy) HasTimeInterval(name string) bool {
+	return p.interval(name) != nil
+}
+
+func (p *Policy) InTimeInterval(name string, at time.Time) bool {
+	interval := p.interval(name)
+	if interval == nil {
+		return false
+	}
+	for _, window := range interval.TimeIntervals {
+		if window.ContainsTime(at.UTC()) {
+			return true
+		}
+	}
+	return false
+}
+
+// Alertmanager reports every matching mute window, including overlapping ones.
+func (p *Policy) MutedBy(active, mute []string, at time.Time) []string {
+	var names []string
+	if !slices.ContainsFunc(active, func(name string) bool { return p.InTimeInterval(name, at) }) {
+		names = append(names, active...)
+	}
+	for _, name := range mute {
+		if interval := p.interval(name); interval != nil {
+			for _, window := range interval.TimeIntervals {
+				if window.ContainsTime(at.UTC()) {
+					names = append(names, name)
+				}
+			}
+		}
+	}
+	return names
+}
+
+// NextChange returns the next possible calendar boundary, including DST folds.
+func (p *Policy) NextChange(at time.Time) time.Time {
+	if p == nil || (len(p.Schedules) == 0 && len(p.TimeIntervals) == 0) {
+		return time.Time{}
+	}
+	return at.UTC().Truncate(time.Minute).Add(time.Minute)
+}
 
 type Schedule struct {
 	Name           string    `yaml:"name" json:"name"`
 	Matchers       []Matcher `yaml:"matchers" json:"matchers"`
-	Location       string    `yaml:"location" json:"location"`
-	Weekdays       []string  `yaml:"weekdays" json:"weekdays"`
-	Start          string    `yaml:"start" json:"start"`
-	End            string    `yaml:"end" json:"end"`
+	Location       string    `yaml:"location,omitempty" json:"location"`
+	Weekdays       []string  `yaml:"weekdays,omitempty" json:"weekdays"`
+	Start          string    `yaml:"start,omitempty" json:"start"`
+	End            string    `yaml:"end,omitempty" json:"end"`
 	Mode           string    `yaml:"mode" json:"mode"`
-	RepeatInterval string    `yaml:"repeat_interval" json:"repeatInterval,omitempty"`
+	RepeatInterval string    `yaml:"repeat_interval,omitempty" json:"repeatInterval,omitempty"`
+	TimeIntervals  []string  `yaml:"time_intervals,omitempty" json:"timeIntervals,omitempty"`
 
 	filter     Matchers
 	zone       *time.Location
@@ -25,11 +92,41 @@ type Schedule struct {
 	repeat     time.Duration
 }
 
-func (s *Schedule) compile() error {
+func (s *Schedule) compile(p *Policy) error {
 	var err error
 	if s.filter, err = Compile(s.Matchers); err != nil {
 		return fmt.Errorf("matchers: %w", err)
 	}
+	if s.TimeIntervals != nil {
+		if len(s.TimeIntervals) == 0 || s.Location != "" || s.Weekdays != nil || s.Start != "" || s.End != "" {
+			return errors.New("expected nonempty time_intervals without location, weekdays, start or end")
+		}
+		for _, name := range s.TimeIntervals {
+			if !p.HasTimeInterval(name) {
+				return fmt.Errorf("unknown time interval %q", name)
+			}
+		}
+	} else if err := s.compileWindow(); err != nil {
+		return err
+	}
+	switch s.Mode {
+	case "mute", "active":
+		if s.RepeatInterval != "" {
+			return errors.New("repeat_interval requires repeat mode")
+		}
+	case "repeat":
+		s.repeat, err = time.ParseDuration(s.RepeatInterval)
+		if err != nil || s.repeat <= 0 {
+			return errors.New("repeat mode requires a positive repeat_interval")
+		}
+	default:
+		return errors.New("mode must be mute, active or repeat")
+	}
+	return nil
+}
+
+func (s *Schedule) compileWindow() error {
+	var err error
 	if s.Location == "" || s.Location == "Local" || s.Location == "localtime" {
 		return errors.New("location must be an explicit IANA time zone")
 	}
@@ -53,19 +150,6 @@ func (s *Schedule) compile() error {
 	if s.start < 0 || s.start >= s.end {
 		return errors.New("expected HH:MM start < end (24:00 allowed for end)")
 	}
-	switch s.Mode {
-	case "mute", "active":
-		if s.RepeatInterval != "" {
-			return errors.New("repeat_interval requires repeat mode")
-		}
-	case "repeat":
-		s.repeat, err = time.ParseDuration(s.RepeatInterval)
-		if err != nil || s.repeat <= 0 {
-			return errors.New("repeat mode requires a positive repeat_interval")
-		}
-	default:
-		return errors.New("mode must be mute, active or repeat")
-	}
 	return nil
 }
 
@@ -77,7 +161,15 @@ func minuteOfDay(value string) int {
 	return t.Hour()*60 + t.Minute()
 }
 
-func (s *Schedule) contains(at time.Time) bool {
+func (s *Schedule) contains(p *Policy, at time.Time) bool {
+	if len(s.TimeIntervals) > 0 {
+		for _, name := range s.TimeIntervals {
+			if p.InTimeInterval(name, at) {
+				return true
+			}
+		}
+		return false
+	}
 	local := at.In(s.zone)
 	minute := local.Hour()*60 + local.Minute()
 	return (len(s.Weekdays) == 0 || s.days[local.Weekday()]) && s.start <= minute && minute < s.end

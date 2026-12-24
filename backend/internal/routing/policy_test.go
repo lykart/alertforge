@@ -124,7 +124,6 @@ func TestPolicyStrictYAML(t *testing.T) {
 		{replace("receiver: primary", ""), "routes[0].receiver"},
 		{replace("primary", "https://example.invalid"), "routes[0].receiver"},
 		{replace("primary", strings.Repeat("x", 65)), "routes[0].receiver"},
-		{extra + "group_by: [a,b,c,d,e,f,g,h,i]", "group_by"},
 		{extra + "group_by: [a,a]", "group_by[1]"},
 		{extra + "group_by: [null]", "group_by[0]"},
 		{extra + "group_by: [!custom zone]", "group_by[0]"},
@@ -170,7 +169,7 @@ func TestPolicyLimits(t *testing.T) {
 	if _, err := Parse([]byte(data.String() + westRoute)); err == nil {
 		t.Fatal("accepted 33 routes")
 	}
-	const limits = routingHeader + westRoute + `  group_by: [a,b,c,d,e,f,g,h]
+	const limits = routingHeader + westRoute + `  group_by: [a,b,c,d,e,f,g,h,i,j]
   group_wait: 24h
   group_interval: 24h
   repeat_interval: 720h

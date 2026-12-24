@@ -1,12 +1,11 @@
 import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, LoaderCircle, Play } from 'lucide-react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Dropdown } from '../components/ui/select'
 import { api, errorText, unwrap } from '../api'
-import { RuleEditor } from '../components/RuleEditor'
+import { ActivePolicy } from '../components/ActivePolicy'
 import type { components } from '../generated/schema'
 import { useT, type Translate } from '../i18n'
-import example from '../routing-example.yaml?raw'
 import { DateTimeField, useZoneLabel } from '../time'
 import { button, panel, Timestamp } from './shared'
 
@@ -38,6 +37,30 @@ function actionLabel(action: Decision['action'], t: Translate) {
   }
 }
 
+const reasons: Record<string, string> = {
+  'Earlier match stopped traversal': 'Поиск остановлен после предыдущего совпадения',
+  'Covered by a routed incident': 'Алерт уже учтён в маршруте инцидента',
+  'Not selected by Alertmanager tree': 'Дерево Alertmanager выбрало другой маршрут',
+  'Alertmanager tree matched': 'Маршрут выбран деревом Alertmanager',
+  'Predicate did not match': 'Условие маршрута не выполнено',
+  'Predicate matched': 'Условие маршрута выполнено',
+  'Matched with incident bypass': 'Условие выполнено, маршрут действует в обход инцидента',
+  'Route muted or outside active time intervals': 'Маршрут заглушён или вне активного периода',
+  'No subjects remain on this route': 'В группе маршрута не осталось активных объектов',
+  'Resolved notifications disabled': 'Уведомления о закрытии отключены',
+  'Group wait elapsed': 'Завершилось ожидание первого уведомления',
+  'Group changed and group interval elapsed': 'Состав группы изменился, интервал обновления истёк',
+  'Repeat interval elapsed': 'Истёк интервал повтора',
+  'group cancelled before opening': 'группа распалась до первой отправки',
+}
+
+function reasonLabel(reason: string, t: Translate) {
+  const translated = reason.split('; ').map(part => reasons[part] ?? part
+    .replace(/^State is /, 'Состояние: ')
+    .replace(/^Group still open after /, 'Группа всё ещё открыта спустя ')).join('; ')
+  return t(reason, translated)
+}
+
 function DecisionRow({ decision }: { decision: Decision }) {
   const t = useT()
   const [open, setOpen] = useState(false)
@@ -58,7 +81,7 @@ function DecisionRow({ decision }: { decision: Decision }) {
             {receiver && <span>→ {receiver}</span>}
             <span className="ml-auto text-xs text-muted-foreground"><Timestamp value={at} /></span>
           </span>
-          <span className="block text-[13px]">{reason}</span>
+          <span className="block text-[13px]">{reasonLabel(reason, t)}</span>
           <span className="flex flex-wrap justify-between gap-1 text-xs text-muted-foreground">
             <span>{t(`${subjects.length} ${target}${subjects.length === 1 ? '' : 's'}`, `${target === 'alert' ? 'Алертов' : 'Инцидентов'}: ${subjects.length}`)}</span>
             {dueAt && <span>{t('Due', 'Срок:')} <Timestamp value={dueAt} /></span>}
@@ -78,7 +101,7 @@ function DecisionRow({ decision }: { decision: Decision }) {
                     {name || id} <ExternalLink size={12} className="inline text-muted-foreground" />
                     <span className="sr-only">{t(' timeline (opens in a new tab)', ' — история (откроется в новой вкладке)')}</span>
                   </Link>
-                ) : <strong className="text-[13px] font-semibold">{name || id}</strong>}
+                ) : <Link to={`/incidents/${encodeURIComponent(id)}`} className="text-[13px] font-semibold hover:underline">{name || id}</Link>}
                 <p className="font-mono text-muted-foreground">
                   {sourceId && `${sourceId} · `}#{sequence}{name && ` · ${id}`}
                 </p>
@@ -163,9 +186,14 @@ function Decisions({ trace }: { trace: Trace }) {
 }
 
 export default function Routing() {
+  return <ActivePolicy kind="routing">{(document, overview) =>
+    <RoutingView document={document}>{overview}</RoutingView>}
+  </ActivePolicy>
+}
+
+function RoutingView({ document, children }: { document: string; children: ReactNode }) {
   const t = useT()
   const zone = useZoneLabel()
-  const [document, setDocument] = useState(example)
   const [range, setRange] = useState(lastDay)
   const [result, setResult] = useState<Trace>()
   const [error, setError] = useState<Error | 'range' | 'limit' | 'failed'>()
@@ -207,22 +235,18 @@ export default function Routing() {
   }
 
   return (
-    <div className="space-y-3 text-sm">
-      <header>
-        <h1 className="text-xl font-semibold tracking-tight">{t('Routing', 'Маршрутизация')}</h1>
-        <p className="text-muted-foreground">{t('Simulate routing decisions for alerts and incidents. No notifications are sent.', 'Смоделируйте маршрутизацию алертов и инцидентов. Уведомления не отправляются.')}</p>
-      </header>
       <div className="grid grid-cols-1 items-start gap-3 xl:grid-cols-[minmax(24rem,2fr)_minmax(0,3fr)]">
-        <form className={`${panel} min-w-0`} onSubmit={event => {
-          event.preventDefault()
-          void run()
-        }}>
-          <h2 className="border-b bg-muted/50 p-3 font-semibold">{t('Policy · YAML', 'Политика · YAML')}</h2>
-          <RuleEditor label={t('Routing policy YAML', 'Политика маршрутизации в YAML')} value={document} onChange={value => {
-            reset()
-            setDocument(value)
-          }} />
-          <div className="space-y-3 border-t p-3">
+        <section className={`${panel} min-w-0`}>
+          <h2 className="border-b bg-muted/50 p-3 font-semibold">{t('Active routes', 'Действующие маршруты')}</h2>
+          {children}
+        </section>
+        <div className="min-w-0 space-y-3">
+          <form className={`${panel} space-y-3 p-3`} onSubmit={event => {
+            event.preventDefault()
+            void run()
+          }}>
+            <h2 className="font-semibold">{t('Trace window', 'Период проверки')}</h2>
+            <p className="text-xs text-muted-foreground">{t('Replay the active routes without sending notifications.', 'Проверьте действующие маршруты на истории без отправки уведомлений.')}</p>
             <div className="flex flex-wrap gap-2">
               {(['from', 'to'] as const).map(field => (
                 <label key={field} className="min-w-0 flex-[1_1_13rem] text-xs font-medium">
@@ -249,17 +273,9 @@ export default function Routing() {
                 : error === 'failed' ? t('Routing trace failed. Try again.', 'Не удалось проверить маршруты. Повторите попытку.')
                 : errorText(error, t)}
             </p>}
-          </div>
-        </form>
-        {result ? <Decisions trace={result} /> : (
-          <section className={`${panel} p-3`}>
-            <h2 className="font-semibold">{t('Routing trace', 'Трассировка маршрутов')}</h2>
-            <p role="status" className="mt-1 text-muted-foreground">
-              {busy ? t('Tracing routes…', 'Проверка маршрутов…') : t('Run the simulation to see which routes matched, what was suppressed and when notifications would be due.', 'Запустите симуляцию, чтобы увидеть выбранные маршруты, подавленные уведомления и сроки отправки.')}
-            </p>
-          </section>
-        )}
+          </form>
+          {result && <Decisions trace={result} />}
+        </div>
       </div>
-    </div>
   )
 }

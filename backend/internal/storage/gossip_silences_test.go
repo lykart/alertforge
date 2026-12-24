@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,6 +28,30 @@ func gossipSnapshot(t *testing.T, s *Store) []suppression.Silence {
 		t.Fatal(err)
 	}
 	return decoded
+}
+
+func TestGossipWideSilence(t *testing.T) {
+	ctx := t.Context()
+	a, b := recordingSQLite(t), recordingSQLite(t)
+	in := splitInput()
+	at := in.Observation.ObservedAt
+	if err := b.Apply(ctx, []Input{in}); err != nil {
+		t.Fatal(err)
+	}
+	v := silenceInput(at)
+	v.CreatedBy = new("ops")
+	v.Matchers = slices.Repeat([]suppression.Matcher{{Name: "alertforge_source", Op: "=", Value: in.SourceID}}, 17)
+	head, err := a.SaveSilence(ctx, v, "alice", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.MergeGossipSilences(ctx, gossipSnapshot(t, a), at); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := b.ActiveAlerts(ctx, at)
+	if err != nil || len(rows) != 1 || !slices.Equal(rows[0].SilencedBy, []string{head.ID}) {
+		t.Fatalf("replicated silence: %+v %v", rows, err)
+	}
 }
 
 func TestGossipSilencesConverge(t *testing.T) {

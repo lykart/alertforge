@@ -14,7 +14,7 @@ import (
 
 func testBasicHash(t *testing.T, password string) string {
 	t.Helper()
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +120,7 @@ func TestLoadBasicValidation(t *testing.T) {
 		"truncated":          "example: " + hash[:59],
 		"version":            "example: $2x" + hash[3:],
 		"cost low":           "example: $2a$03" + hash[6:],
+		"legacy cost":        "example: $2a$09" + hash[6:],
 		"cost high":          "example: $2a$15" + hash[6:],
 		"salt":               "example: " + hash[:28] + "A" + hash[29:],
 		"checksum":           "example: " + hash[:59] + "!",

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -93,6 +94,9 @@ func TestNotificationCommit(t *testing.T) {
 		if err := s.ConfigureNotifications(ctx, commitPlanner{}, at); err != nil {
 			t.Fatal(err)
 		}
+		if err := s.ConfigureNotifications(ctx, &rejectingSilencePlanner{}, at); !errors.Is(err, ErrNotificationLimit) {
+			t.Fatalf("reload should reject failed replan: %v", err)
+		}
 		if err := s.Apply(ctx, []Input{in}); err != nil {
 			t.Fatal(err)
 		}
@@ -127,6 +131,82 @@ func TestNotificationCommit(t *testing.T) {
 func TestNotifications(t *testing.T) {
 	testStorageBackends(t, checkNotifications)
 	t.Run("OfflineHistory", func(t *testing.T) { checkNotifications(t, splitConfig(t)) })
+}
+
+func TestNotificationRecoveryAtCapacity(t *testing.T) {
+	testStorageBackends(t, func(t *testing.T, cfg Config) {
+		ctx := t.Context()
+		if err := Migrate(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		now := time.Unix(1000, 0).UTC()
+		save := func(b notification.Batch) error {
+			b.At = now
+			return transaction(ctx, s.state, func(q *db.Queries) error { return saveNotifications(ctx, q, b) })
+		}
+		open := notification.Job{
+			ID: "opening", Mode: "live", GroupID: "one", Action: "open", Status: "pending",
+			NewSubjects: []string{"a"}, Subjects: []notification.Subject{{ID: "a"}}, Payload: []byte(`{"alerts":[{}]}`),
+		}
+		if err := save(notification.Batch{Jobs: []notification.Job{open}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.state.ExecContext(ctx, `UPDATE notifications SET size_bytes = $1 WHERE id = 'opening'`, maxNotificationBytes); err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; i <= 6; i++ {
+			j, ok, err := s.Claim(ctx, now, time.Minute)
+			if err != nil || !ok || j.Attempts != i {
+				t.Fatal(i, j, err)
+			}
+			if i == 6 {
+				j.RetryAfter = time.Hour
+			}
+			if err := s.Finish(ctx, j, now, "retry"); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(notification.Backoff(i))
+		}
+		if _, ok, err := s.Claim(ctx, now, time.Minute); err != nil || ok {
+			t.Fatal("ignored retry delay", err)
+		}
+		update := notification.Job{
+			ID: "update", Mode: "live", GroupID: "one", Action: "update", Status: "pending",
+			NewSubjects: []string{"b"}, Subjects: []notification.Subject{{ID: "b"}, {ID: "a"}},
+			Payload: []byte(`{"alerts":[{},{"endsAt":"2026-01-01T00:00:00Z"}],"routeLabels":{"team":"test"}}`),
+		}
+		b := notification.Batch{Jobs: []notification.Job{update}}
+		if err := save(b); !errors.Is(err, ErrNotificationLimit) {
+			t.Fatal("lost backpressure", err)
+		}
+		b.Prune = map[string]map[string]bool{"one": {"a": true}}
+		b.Retain = map[string]map[string]bool{"one": {"b": true}}
+		if err := save(b); err != nil {
+			t.Fatal(err)
+		}
+		j, ok, err := s.Claim(ctx, now, time.Minute)
+		if err != nil || !ok || len(j.Subjects) != 1 || j.Subjects[0].ID != "b" || j.Action != "update" {
+			t.Fatalf("unexpected recovery after prune: %+v %v", j, err)
+		}
+		var payload struct {
+			RouteLabels map[string]string
+			Alerts      []json.RawMessage
+		}
+		if json.Unmarshal(j.Payload, &payload) != nil || len(payload.Alerts) != 1 || payload.RouteLabels["team"] != "test" {
+			t.Fatal(string(j.Payload))
+		}
+		if err := s.Finish(ctx, j, now, "delivered"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.New(s.state).AdapterCheckpoint(ctx, "unopened:one"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal("orphaned opening evidence", err)
+		}
+	})
 }
 
 func checkNotifications(t *testing.T, cfg Config) {

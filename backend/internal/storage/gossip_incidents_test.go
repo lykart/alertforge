@@ -43,7 +43,7 @@ func TestGossipIncidentTombstones(t *testing.T) {
 		func(i *incident.Incident) { i.Deadline = at },
 		func(i *incident.Incident) { i.State = "bogus" },
 		func(i *incident.Incident) { i.Members = append(i.Members, i.Members[0]) },
-		func(i *incident.Incident) { i.UpdatedAt = at.Add(time.Hour) },
+		func(i *incident.Incident) { i.UpdatedAt = i.CreatedAt.Add(-time.Second) },
 	} {
 		i := active
 		bad(&i)
@@ -54,7 +54,15 @@ func TestGossipIncidentTombstones(t *testing.T) {
 	if rows, err := s.Incidents(ctx, "", 0, 10); err != nil || len(rows) != 0 {
 		t.Fatalf("unexpected writes: %+v %v", rows, err)
 	}
-	must(merge("v1", active))
+	future, _ := incident.Advance(nil, &incident.Group{
+		GroupID: strings.Repeat("b", 64), Rule: g.Rule, Version: g.Version, Members: g.Members,
+	}, at.Add(2*time.Minute+time.Nanosecond), incident.Settings{})
+	if err := merge("v1", active, future); !errors.Is(err, ErrGossipClockSkew) {
+		t.Fatalf("future incident: %v", err)
+	}
+	if rows, err := s.OpenIncidents(ctx); err != nil || len(rows) != 1 || rows[0].ID != active.ID {
+		t.Fatalf("on-time incident did not commit: %+v %v", rows, err)
+	}
 	active.Members[0].Sequence = 99
 	must(merge("v1", active))
 	must(merge("v1", closed))

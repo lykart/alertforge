@@ -1,0 +1,14 @@
+image:
+  repository: registry.example.test/monitoring/alertforge
+  tag: "build-001"
+  pullPolicy: IfNotPresent
+replicaCount: 3
+storage:
+  driver: postgres
+existingSecret: af-runtime-v1
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    memory: 1Gi

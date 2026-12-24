@@ -8,9 +8,9 @@ services:
       - "127.0.0.1:${ALERTFORGE_PORT:-9093}:9093"
     volumes:
       - alertforge-data:/data
-      - ./configs/${ALERTFORGE_PROFILE:-container}.yaml:/alertforge.yaml:ro
-      - ./configs/dev-postgres.dsn:/run/secrets/postgres-dsn:ro
-      - ./configs/dev-history.dsn:/run/secrets/history-dsn:ro
+      - ./deploy/compose/configs/${ALERTFORGE_PROFILE:-container}.yaml:/alertforge.yaml:ro
+      - ./deploy/compose/configs/dev-postgres.dsn:/run/secrets/postgres-dsn:ro
+      - ./deploy/compose/configs/dev-history.dsn:/run/secrets/history-dsn:ro
     networks: [default, storage]
 
   postgres:
@@ -22,7 +22,7 @@ services:
       POSTGRES_HOST_AUTH_METHOD: trust
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./configs/dev-init.sql:/docker-entrypoint-initdb.d/history.sql:ro
+      - ./deploy/compose/configs/dev-init.sql:/docker-entrypoint-initdb.d/history.sql:ro
     networks: [storage]
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "alertforge", "-d", "alertforge"]

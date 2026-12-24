@@ -58,7 +58,7 @@ func TestIncidentPages(t *testing.T) {
 	s, h := openReader(t, storage.Config{})
 	readRequest(t, readHandler(s, nil, "test"), "incidents", 404)
 	readRequest(t, readHandler(s, testSources(t), "test"), "incidents", 401)
-	if string(readRequest(t, h, "incidents", 200)) != "{\"data\":[]}\n" {
+	if string(readRequest(t, h, "incidents", 200)) != "{\"notificationMode\":\"disabled\",\"data\":[]}\n" {
 		t.Fatal("empty page")
 	}
 	for _, bad := range []string{"?after=0", "?state=unknown", "?state=active&state=pending", "?limit=21", "?cursor=x", "/bad"} {

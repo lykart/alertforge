@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,6 +36,7 @@ type clusterState struct {
 	saved           map[string]time.Time
 	lastMerge       atomic.Int64
 	failures        atomic.Uint64
+	skewed          atomic.Uint64
 }
 
 func startCluster(ctx context.Context, cfg *config.Cluster, store *storage.Store, incidentVersion string) (*clusterState, error) {
@@ -54,7 +56,7 @@ func startCluster(ctx context.Context, cfg *config.Cluster, store *storage.Store
 	c := &clusterState{name: cfg.Name, store: store, saved: previous, incidentVersion: incidentVersion}
 	c.deliveries = notification.NewGossip(cfg.Node, cfg.PeerTimeout, func() []string { return c.peer.Members() })
 	if len(previous) > 0 {
-		if err := c.deliveries.Merge(previous, time.Now().UTC()); err != nil {
+		if err := c.mergeReceipts(maps.Clone(previous), time.Now().UTC()); err != nil {
 			return nil, err
 		}
 	}
@@ -106,6 +108,16 @@ func (c *clusterState) Snapshot(ctx context.Context) (data []byte, err error) {
 	return data, err
 }
 
+func (c *clusterState) mergeReceipts(receipts map[string]time.Time, now time.Time) error {
+	cutoff := now.Add(time.Minute)
+	count := len(receipts)
+	maps.DeleteFunc(receipts, func(_ string, at time.Time) bool { return at.After(cutoff) })
+	if len(receipts) != count {
+		c.skewed.Add(1)
+	}
+	return c.deliveries.Merge(receipts, now)
+}
+
 func (c *clusterState) Merge(ctx context.Context, data []byte) (err error) {
 	defer func() {
 		if err != nil {
@@ -117,8 +129,16 @@ func (c *clusterState) Merge(ctx context.Context, data []byte) (err error) {
 		return errors.New("invalid gossip snapshot")
 	}
 	now := time.Now().UTC()
-	if err := c.deliveries.Merge(snapshot.Receipts, now); err != nil {
+	if err := c.mergeReceipts(snapshot.Receipts, now); err != nil {
 		return err
+	}
+	cutoff := now.Add(time.Minute)
+	count := len(snapshot.Silences)
+	snapshot.Silences = slices.DeleteFunc(snapshot.Silences, func(s suppression.Silence) bool {
+		return s.UpdatedAt.After(cutoff)
+	})
+	if count != len(snapshot.Silences) {
+		c.skewed.Add(1)
 	}
 	if len(snapshot.Silences) > 0 {
 		if err := c.store.MergeGossipSilences(ctx, snapshot.Silences, now); err != nil {
@@ -147,6 +167,10 @@ func (c *clusterState) ReadDelta(ctx context.Context, after int64) ([]byte, int6
 
 func (c *clusterState) ApplyDelta(ctx context.Context, data []byte) error {
 	err := c.store.ApplyGossipPage(ctx, data, c.incidentVersion, time.Now().UTC())
+	if errors.Is(err, storage.ErrGossipClockSkew) {
+		c.skewed.Add(1)
+		return gossip.ErrDeferred
+	}
 	if err != nil {
 		c.failures.Add(1)
 	} else {

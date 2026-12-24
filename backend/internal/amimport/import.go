@@ -65,8 +65,16 @@ type inputs struct {
 	filesLeft int
 }
 
-func Import(ctx context.Context, root, filename, version, amtool string) (result Report, err error) {
+func Import(ctx context.Context, root, filename, version, amtool string) (Report, error) {
+	return ImportWithMatcherMode(ctx, root, filename, version, amtool, MatcherFallback)
+}
+
+func ImportWithMatcherMode(ctx context.Context, root, filename, version, amtool, mode string) (result Report, err error) {
 	r := Report{Baseline: baseline, Importer: "v1alpha1"}
+	parser, feature := r.matcherParser(mode)
+	if parser == nil {
+		return r.fail("deployment.matcher_mode", "expected fallback, classic or utf8-strict")
+	}
 	if version != baseline {
 		return r.fail("baseline", "explicit baseline v0.35.1 required")
 	}
@@ -118,11 +126,15 @@ func Import(ctx context.Context, root, filename, version, amtool string) (result
 	if err != nil || !regexp.MustCompile(`^amtool, version v?0\.35\.1(?: \([^\r\n]*\))?\r?(?:\n|$)`).Match(out) {
 		return r.fail("amtool", "cannot verify amtool v0.35.1")
 	}
-	if command("check-config", "./"+s.file).Run() != nil {
+	args := []string{"check-config", "./" + s.file}
+	if feature != "" {
+		args = append([]string{"--enable-feature=" + feature}, args...)
+	}
+	if command(args...).Run() != nil {
 		return r.fail("source", "amtool check-config failed")
 	}
 	r.add("source", "preserved", "pinned amtool accepted the source; server behavior unverified")
-	return r.translate(field(cfg, "route"), field(cfg, "receivers"))
+	return r.translate(field(cfg, "route"), field(cfg, "receivers"), parser)
 }
 
 func parse(data []byte, depth, nodes int) *yaml.Node {

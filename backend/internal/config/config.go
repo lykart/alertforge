@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -23,9 +25,14 @@ type Config struct {
 	APIVersion      string        `yaml:"apiVersion"`
 	Kind            string        `yaml:"kind"`
 	Server          struct {
-		Listen             string `yaml:"listen"`
-		InternalListen     string `yaml:"internal_listen"`
-		AlertmanagerIngest bool   `yaml:"alertmanager_ingest"`
+		Listen             string        `yaml:"listen"`
+		InternalListen     string        `yaml:"internal_listen"`
+		TLS                *TLS          `yaml:"tls"`
+		RoutePrefix        string        `yaml:"route_prefix"`
+		CORSOrigin         string        `yaml:"cors_origin"`
+		AlertmanagerIngest bool          `yaml:"alertmanager_ingest"`
+		ResolveTimeout     time.Duration `yaml:"resolve_timeout"`
+		MatcherMode        string        `yaml:"matcher_mode"`
 	} `yaml:"server"`
 	Auth          Auth           `yaml:"auth"`
 	OIDC          *OIDC          `yaml:"oidc"`
@@ -154,6 +161,25 @@ func parse(data []byte) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	if t := cfg.Server.TLS; t != nil && (t.CertFile == "" || t.KeyFile == "") {
+		return Config{}, errors.New("server.tls requires cert_file and key_file")
+	}
+	if prefix := cfg.Server.RoutePrefix; prefix != "" {
+		if !routePrefixPattern.MatchString(prefix) || path.Clean(prefix) != prefix {
+			return Config{}, errors.New("server.route_prefix requires a clean absolute path without a trailing slash")
+		}
+		if prefix == "/" {
+			cfg.Server.RoutePrefix = ""
+		}
+	}
+	if origin := cfg.Server.CORSOrigin; origin != "" {
+		if _, err := regexp.Compile(origin); err != nil {
+			return Config{}, errors.New("server.cors_origin requires a valid regular expression")
+		}
+		if _, err := regexp.Compile("^(?:" + origin + ")$"); err != nil {
+			return Config{}, errors.New("server.cors_origin cannot be anchored")
+		}
+	}
 	var internalListen string
 	if cfg.Server.InternalListen != "" {
 		internalListen, err = validateListen(cfg.Server.InternalListen, "server.internal_listen")
@@ -245,6 +271,14 @@ func parse(data []byte) (Config, error) {
 			return Config{}, errors.New("gateway requires interval 1s to 10m and lease between three intervals and 1h")
 		}
 	}
+	if cfg.Server.ResolveTimeout < 0 || cfg.Server.ResolveTimeout > 365*24*time.Hour {
+		return Config{}, errors.New("server.resolve_timeout must be positive and at most 8760h")
+	}
+	switch cfg.Server.MatcherMode {
+	case "", "fallback", "classic", "utf8-strict":
+	default:
+		return Config{}, errors.New("server.matcher_mode requires fallback, classic or utf8-strict")
+	}
 	if n := cfg.Notifications; n != nil {
 		if n.PolicyFile == "" {
 			return Config{}, errors.New("notifications.policy_file is required")
@@ -297,6 +331,8 @@ func parse(data []byte) (Config, error) {
 	}
 	return cfg, nil
 }
+
+var routePrefixPattern = regexp.MustCompile(`^/[a-zA-Z0-9._~/-]*$`)
 
 func validateListen(address, field string) (string, error) {
 	host, port, err := net.SplitHostPort(address)
@@ -387,19 +423,20 @@ func checkNodes(node *yaml.Node, field string) error {
 		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!bool" {
 			return fmt.Errorf("%s must be a boolean", field)
 		}
-	case "cluster", "gateway", "companion", "notifications", "notifications.receiver_intervals", "incidents", "storage", "storage.state", "storage.history", "sources[]", "retention",
-		"auth", "auth.default", "auth.ingest", "auth.api", "auth.ui", "auth.metrics", "auth.probes", "auth.silences", "auth.audit", "oidc", "roles[]":
+	case "server.tls", "cluster", "gateway", "companion", "notifications", "notifications.receiver_intervals", "incidents", "storage", "storage.state", "storage.history", "sources[]", "retention",
+		"auth", "auth.default", "auth.ingest", "auth.api", "auth.ui", "auth.metrics", "auth.probes", "auth.silences", "auth.audit", "auth.reload", "oidc", "roles[]":
 		if node.Kind != yaml.MappingNode || node.ShortTag() != "!!map" {
 			return fmt.Errorf("%s must be a mapping", field)
 		}
-	case "event_stale_after", "notifications.suppression_file", "notifications.policy_file", "notifications.mode", "notifications.receivers_file", "notifications.external_url", "notifications.min_interval", "incidents.policy_file", "incidents.wait", "incidents.stable_for", "incidents.flap_window",
+	case "event_stale_after", "server.resolve_timeout", "notifications.suppression_file", "notifications.policy_file", "notifications.mode", "notifications.receivers_file", "notifications.external_url", "notifications.min_interval", "incidents.policy_file", "incidents.wait", "incidents.stable_for", "incidents.flap_window",
+		"server.tls.cert_file", "server.tls.key_file", "server.tls.client_ca_file", "server.route_prefix", "server.cors_origin",
 		"companion.url", "companion.token_file", "companion.source_id", "companion.interval", "companion.missing_grace",
 		"gateway.url", "gateway.token_file", "gateway.sources[]", "gateway.interval", "gateway.lease",
 		"cluster.mode", "cluster.name", "cluster.node", "cluster.bind", "cluster.advertise", "cluster.peers[]", "cluster.key_file", "cluster.peer_timeout",
 		"storage.state.driver", "storage.state.path", "storage.state.dsn_file",
 		"storage.history.driver", "storage.history.path", "storage.history.dsn_file",
 		"oidc.issuer", "oidc.client_id", "oidc.client_secret_file", "oidc.redirect_url", "oidc.session_ttl",
-		"roleName", "roles[].name", "roles[].subjects[]", "roles[].groups[]", "sources[].id", "sources[].token_file", "server.internal_listen", "type", "users_file", "source_id":
+		"roleName", "roles[].name", "roles[].subjects[]", "roles[].groups[]", "sources[].id", "sources[].token_file", "server.internal_listen", "server.matcher_mode", "type", "users_file", "source_id":
 		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!str" ||
 			strings.TrimSpace(node.Value) == "" || strings.ContainsRune(node.Value, 0) {
 			return fmt.Errorf("%s must be a non-empty string", field)

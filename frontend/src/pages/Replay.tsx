@@ -184,14 +184,14 @@ function Recording({ data }: { data: Awaited<ReturnType<typeof simulate>> }) {
   )
 }
 
-export function ReplayFields({ initial }: { initial: { from: string; to: string; source?: string; label?: string[] } }) {
+export function ReplayFields({ initial, onPick }: { initial: { from: string; to: string; source?: string; label?: string[] }; onPick: () => void }) {
   const t = useT()
   const zone = useZoneLabel()
   return <>
     {(['from', 'to'] as const).map(bound => (
       <label key={bound} className="min-w-0">
         {bound === 'from' ? t('From', 'С') : t('To', 'До')} ({zone})
-        <DateTimeField required name={bound} className={field} defaultValue={initial[bound]} />
+        <DateTimeField required name={bound} className={field} defaultValue={initial[bound]} onPick={onPick} />
       </label>
     ))}
     <label className="min-w-0">{t('Source ID', 'ID источника')}
@@ -218,7 +218,7 @@ export function Replay() {
         run.mutate(new FormData(event.currentTarget))
       }}>
         <fieldset disabled={run.isPending} className="grid min-w-0 grid-cols-1 items-end gap-2 text-xs font-medium text-muted-foreground sm:grid-cols-2 xl:grid-cols-[14rem_14rem_1fr_1.3fr_auto]">
-          <ReplayFields initial={{ from: new Date(now - 3600000).toISOString(), to: new Date(now).toISOString() }} />
+          <ReplayFields onPick={run.reset} initial={{ from: new Date(now - 3600000).toISOString(), to: new Date(now).toISOString() }} />
           <button type="submit" className="inline-flex min-h-9 items-center justify-center gap-2 rounded-md bg-primary px-3 text-sm text-primary-foreground hover:opacity-90 disabled:opacity-60 sm:col-span-full sm:justify-self-end xl:col-auto">
             {run.isPending ? <><LoaderCircle size={15} className="animate-spin" /> {t('Running…', 'Выполняется…')}</> : <><Play size={15} /> {t('Run simulation', 'Запустить симуляцию')}</>}
           </button>

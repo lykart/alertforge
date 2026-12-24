@@ -4,7 +4,7 @@ import { useLanguage, useT, type Translate } from '../i18n'
 import { useZoneLabel } from '../time'
 import { button, bytes, Feedback, Heading, panel, Timestamp } from './shared'
 
-const drivers = { sqlite: 'SQLite', postgres: 'PostgreSQL' }
+const drivers = { sqlite: 'SQLite', postgres: 'PostgreSQL', memory: 'RAM' }
 
 function Health({ ok, label }: { ok: boolean; label: string }) {
   return (

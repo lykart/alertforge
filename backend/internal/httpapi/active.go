@@ -5,18 +5,20 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"log/slog"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
+	amalert "github.com/prometheus/alertmanager/alert"
 	"github.com/prometheus/alertmanager/matcher/compat"
+	"github.com/prometheus/alertmanager/notify"
 	"github.com/prometheus/alertmanager/pkg/labels"
+	"github.com/prometheus/alertmanager/template"
 	"github.com/prometheus/common/model"
 
 	"github.com/lykart/alertforge/internal/auth"
@@ -59,40 +61,54 @@ type activeFilter struct {
 	receiver                           *regexp.Regexp
 }
 
-func parseActive(q url.Values, grouped bool) (activeFilter, error) {
-	f := activeFilter{active: true, silenced: true, inhibited: true, muted: true}
-	var unprocessed bool
-	flags := map[string]*bool{"active": &f.active, "silenced": &f.silenced, "inhibited": &f.inhibited}
-	if grouped {
-		flags["muted"] = &f.muted
-	} else {
-		flags["unprocessed"] = &unprocessed
+func lastParam(values []string) string {
+	if len(values) == 0 {
+		return ""
 	}
-	for name, dest := range flags {
-		if q.Has(name) {
-			b, err := strconv.ParseBool(q.Get(name))
-			if err != nil {
-				return f, err
-			}
-			*dest = b
+	return values[len(values)-1]
+}
+
+// Match the default-true flags of the Alertmanager OpenAPI query binder.
+func v2Flag(values []string) bool {
+	switch strings.ToLower(lastParam(values)) {
+	case "", "true", "1", "yes", "ok", "y", "on", "selected", "checked", "t", "enabled":
+		return true
+	}
+	return false
+}
+
+func v2Matchers(values []string) (labels.Matchers, error) {
+	var out labels.Matchers
+	for _, raw := range values {
+		m, err := compat.Matcher(raw, "api")
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, m)
 	}
-	parse := compat.FallbackMatcherParser(slog.New(slog.DiscardHandler))
-	for key, dest := range map[string]*labels.Matchers{"filter": &f.match, "receiver_matchers": &f.receivers} {
-		for _, raw := range q[key] {
-			m, err := parse(raw, "api")
-			if err != nil {
-				return f, err
-			}
-			*dest = append(*dest, m)
-		}
-	}
-	if q.Has("receiver") {
-		re, err := regexp.Compile("^(?:" + q.Get("receiver") + ")$")
+	return out, nil
+}
+
+func parseActive(q url.Values, path string) (activeFilter, error) {
+	var f activeFilter
+	var err error
+	if path != "/api/v2/receivers" {
+		f.active, f.silenced, f.inhibited = v2Flag(q["active"]), v2Flag(q["silenced"]), v2Flag(q["inhibited"])
+		f.muted = path != "/api/v2/alerts/groups" || v2Flag(q["muted"])
+		f.match, err = v2Matchers(q["filter"])
 		if err != nil {
 			return f, err
 		}
-		f.receiver = re
+		if receiver := lastParam(q["receiver"]); receiver != "" {
+			f.receiver, err = regexp.Compile("^(?:" + receiver + ")$")
+			if err != nil {
+				return f, fmt.Errorf("failed to parse receiver param: %w", err)
+			}
+		}
+	}
+	f.receivers, err = v2Matchers(q["receiver_matchers"])
+	if err != nil {
+		return f, fmt.Errorf("failed to parse receiver_matchers param: %w", err)
 	}
 	return f, nil
 }
@@ -131,12 +147,17 @@ func (f activeFilter) includes(a storage.ActiveAlert, receivers map[string]map[s
 	return f.matchesAlert(a, false)
 }
 
-func activeResponse(a storage.ActiveAlert) *activeView {
-	o := a.Record.Occurrence
-	set := make(model.LabelSet, len(a.Record.Labels))
-	for k, v := range a.Record.Labels {
+func activeLabels(values map[string]string) model.LabelSet {
+	set := make(model.LabelSet, len(values))
+	for k, v := range values {
 		set[model.LabelName(k)] = model.LabelValue(v)
 	}
+	return set
+}
+
+func activeResponse(a storage.ActiveAlert) *activeView {
+	o := a.Record.Occurrence
+	set := activeLabels(a.Record.Labels)
 	status := activeStatus{State: "active", SilencedBy: append([]string{}, a.SilencedBy...), InhibitedBy: append([]string{}, a.InhibitedBy...), MutedBy: append([]string{}, a.MutedBy...)}
 	if len(status.SilencedBy)+len(status.InhibitedBy)+len(status.MutedBy) > 0 {
 		status.State = "suppressed"
@@ -149,7 +170,7 @@ func activeResponse(a storage.ActiveAlert) *activeView {
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
-	return &activeView{Labels: set, Annotations: annotations, StartsAt: o.StartsAt, EndsAt: o.ValidUntil, UpdatedAt: o.LastSeenAt,
+	return &activeView{Labels: set, Annotations: annotations, StartsAt: o.APIStart(), EndsAt: o.ValidUntil, UpdatedAt: o.LastSeenAt,
 		GeneratorURL: o.GeneratorURL, Fingerprint: set.Fingerprint().String(), Receivers: refs, Status: status}
 }
 
@@ -187,8 +208,15 @@ func compareLabels(a, b model.LabelSet) int {
 	return 1
 }
 
-func (f activeFilter) groups(ctx context.Context, rows []storage.ActiveAlert, receivers map[string]map[string]string) ([]*activeGroupView, error) {
+type activeRender struct {
+	group  *activeGroupView
+	labels map[string]string
+	alerts []*amalert.Alert
+}
+
+func (f activeFilter) groups(ctx context.Context, rows []storage.ActiveAlert, receivers map[string]map[string]string, tmpl *template.Template) ([]*activeGroupView, error) {
 	byID := make(map[string]*activeGroupView)
+	render := make(map[string]*activeRender)
 	remaining := maxActiveResponseBytes - 3
 	for _, a := range rows {
 		if err := ctx.Err(); err != nil {
@@ -197,12 +225,18 @@ func (f activeFilter) groups(ctx context.Context, rows []storage.ActiveAlert, re
 		if !f.matchesAlert(a, true) {
 			continue
 		}
-		var selected []*activeGroupView
+		var selected []*storage.ActiveGroup
 		a.Receivers = nil
-		for _, g := range a.Groups {
+		for i := range a.Groups {
+			g := &a.Groups[i]
 			values, known := receivers[g.Receiver]
 			if f.receiver != nil && !f.receiver.MatchString(g.Receiver) ||
 				len(f.receivers) > 0 && (!known || !matchesV2(f.receivers, values)) {
+				continue
+			}
+			// Alertmanager collects receivers before filtering muted groups.
+			a.Receivers = append(a.Receivers, g.Receiver)
+			if !f.muted && len(g.MutedBy) > 0 {
 				continue
 			}
 			group := byID[g.ID]
@@ -214,6 +248,9 @@ func (f activeFilter) groups(ctx context.Context, rows []storage.ActiveAlert, re
 					}
 				}
 				byID[g.ID] = group
+				if len(g.RouteLabels) > 0 {
+					render[g.ID] = &activeRender{group: group, labels: g.RouteLabels}
+				}
 				data, err := json.Marshal(group)
 				if err != nil {
 					return nil, err
@@ -223,8 +260,7 @@ func (f activeFilter) groups(ctx context.Context, rows []storage.ActiveAlert, re
 					return nil, storage.ErrRecordingLimit
 				}
 			}
-			selected = append(selected, group)
-			a.Receivers = append(a.Receivers, g.Receiver)
+			selected = append(selected, g)
 		}
 		if len(selected) == 0 {
 			continue
@@ -240,8 +276,29 @@ func (f activeFilter) groups(ctx context.Context, rows []storage.ActiveAlert, re
 			return nil, storage.ErrRecordingLimit
 		}
 		remaining -= len(selected) * (len(data) + 1)
-		for _, group := range selected {
-			group.Alerts = append(group.Alerts, view)
+		for _, g := range selected {
+			member := view
+			if len(g.MutedBy) > 0 {
+				muted := *view
+				muted.Status.State = "suppressed"
+				muted.Status.MutedBy = slices.Concat(view.Status.MutedBy, g.MutedBy)
+				extra, err := json.Marshal(g.MutedBy)
+				if err != nil {
+					return nil, err
+				}
+				remaining -= len(extra) + len(muted.Status.State) - len(view.Status.State)
+				if remaining < 0 {
+					return nil, storage.ErrRecordingLimit
+				}
+				member = &muted
+			}
+			group := byID[g.ID]
+			group.Alerts = append(group.Alerts, member)
+		}
+	}
+	if len(render) > 0 {
+		if err := renderActiveLabels(ctx, tmpl, rows, render, remaining); err != nil {
+			return nil, err
 		}
 	}
 	list := make([]*activeGroupView, 0, len(byID))
@@ -256,22 +313,88 @@ func (f activeFilter) groups(ctx context.Context, rows []storage.ActiveAlert, re
 	return list, ctx.Err()
 }
 
-func registerActive(mux *http.ServeMux, store activeStore, policy *auth.Policy, receivers map[string]map[string]string) {
+func renderActiveLabels(ctx context.Context, tmpl *template.Template, rows []storage.ActiveAlert, groups map[string]*activeRender, remaining int) error {
+	if tmpl == nil {
+		var err error
+		tmpl, err = template.FromGlobs(nil)
+		if err != nil {
+			return err
+		}
+		tmpl.ExternalURL = &url.URL{}
+	}
+	// Alertmanager renders against all members, even those hidden by API filters.
+	for i := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var alert *amalert.Alert
+		for _, g := range rows[i].Groups {
+			input := groups[g.ID]
+			if input == nil {
+				continue
+			}
+			if alert == nil {
+				r := &rows[i].Record
+				o := &r.Occurrence
+				alert = amalert.New(model.Alert{
+					Labels: activeLabels(r.Labels), Annotations: activeLabels(o.Annotations),
+					StartsAt: o.APIStart(), EndsAt: o.ValidUntil, GeneratorURL: o.GeneratorURL,
+				}, o.LastSeenAt, false)
+			}
+			input.alerts = append(input.alerts, alert)
+		}
+	}
+	for _, input := range groups {
+		group := input.group
+		data := tmpl.Data(group.Receiver.Name, group.Labels, activeLabels(input.labels), notify.ReasonUnknown.String(), input.alerts...)
+		render := tmpl.RouteLabelRenderer(data)
+		size := 0
+		for key := range input.labels {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			value, err := render(key)
+			if err != nil {
+				continue
+			}
+			size += len(key) + len(value)
+			if size > remaining {
+				return storage.ErrRecordingLimit
+			}
+			group.RouteLabels[model.LabelName(key)] = model.LabelValue(value)
+		}
+		encoded, err := json.Marshal(group.RouteLabels)
+		if err != nil {
+			return err
+		}
+		remaining -= len(encoded) - len("{}")
+		if remaining < 0 {
+			return storage.ErrRecordingLimit
+		}
+	}
+	return ctx.Err()
+}
+
+func registerActive(mux *http.ServeMux, store activeStore, policy *auth.Policy, adapters Adapters) {
 	slots := make(chan struct{}, 2)
 	handle := protect(policy, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		current := adapters
+		if adapters.Current != nil {
+			current = adapters.Current()
+		}
+		receivers := current.ReceiverLabels
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		q, parseErr := url.ParseQuery(r.URL.RawQuery)
 		grouped := r.URL.Path == "/api/v2/alerts/groups"
-		filter, err := parseActive(q, grouped)
-		if parseErr != nil || err != nil {
+		filter, err := parseActive(r.URL.Query(), r.URL.Path)
+		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode("invalid filter")
+			_ = json.NewEncoder(w).Encode(err.Error())
 			return
 		}
 		if r.URL.Path == "/api/v2/receivers" {
 			list := make([]receiverRef, 0, len(receivers))
-			for _, name := range slices.Sorted(maps.Keys(receivers)) {
+			for _, name := range current.ReceiverNames() {
 				if matchesV2(filter.receivers, receivers[name]) {
 					list = append(list, receiverRef{Name: name, Labels: receivers[name]})
 				}
@@ -294,7 +417,7 @@ func registerActive(mux *http.ServeMux, store activeStore, policy *auth.Policy, 
 			return
 		}
 		if grouped {
-			groups, err := filter.groups(ctx, rows, receivers)
+			groups, err := filter.groups(ctx, rows, receivers, current.RouteTemplates)
 			if err != nil {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return

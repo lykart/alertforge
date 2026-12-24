@@ -15,7 +15,7 @@ services:
     volumes:
       - ./hybrid.yaml:/alertforge.yaml:ro
       - ./routes.yaml:/routes.yaml:ro
-      - ../../examples/receivers/local.yaml:/receivers.yaml:ro
+      - ../../examples/integrations/local.yaml:/receivers.yaml:ro
       - ./history.dsn:/history.dsn:ro
       - hybrid-state:/data
 
@@ -25,7 +25,7 @@ services:
     volumes:
       - ./hybrid.yaml:/alertforge.yaml:ro
       - ./routes.yaml:/routes.yaml:ro
-      - ../../examples/receivers/local.yaml:/receivers.yaml:ro
+      - ../../examples/integrations/local.yaml:/receivers.yaml:ro
       - ./history.dsn:/history.dsn:ro
     tmpfs:
       - /data:size=12m,uid=65532,gid=65532,mode=0700

@@ -18,6 +18,7 @@ import (
 	"github.com/prometheus/alertmanager/config/receiver"
 	"github.com/prometheus/alertmanager/nflog"
 	"github.com/prometheus/alertmanager/notify"
+	"github.com/prometheus/alertmanager/notify/telegram"
 	"github.com/prometheus/alertmanager/template"
 	commoncfg "github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
@@ -33,11 +34,14 @@ type thread struct {
 }
 
 type Sender struct {
+	templates      *template.Template
 	receiverLabels map[string]map[string]string
+	receiverOrder  []string
 	version        string
 	integrations   map[endpoint]*notify.Integration
 	targets        map[string][]string
 	clientLocks    map[endpoint]chan struct{}
+	telegramData   map[endpoint]incidentLookup
 	threadsMu      sync.Mutex
 	threads        map[thread]*nflog.Store
 }
@@ -71,24 +75,43 @@ func load(path, externalURL string, opts ...commoncfg.HTTPClientOption) (s *Send
 	if err != nil || !bytes.Equal(raw, check) {
 		return nil, errInvalid
 	}
-	t, err := template.FromGlobs(cfg.Templates)
+	t, err := template.FromGlobs(cfg.Templates, incidentLookup(nil).register)
 	if err != nil {
 		return nil, errInvalid
 	}
 	t.ExternalURL = u
 	s = &Sender{version: fmt.Sprintf("%x", sha256.Sum256(raw)), integrations: map[endpoint]*notify.Integration{}, targets: map[string][]string{}, threads: map[thread]*nflog.Store{}}
+	s.templates = t
 	s.receiverLabels = make(map[string]map[string]string)
 	s.clientLocks = make(map[endpoint]chan struct{})
+	s.telegramData = make(map[endpoint]incidentLookup)
+	logger := slog.New(slog.DiscardHandler)
 	for _, rc := range cfg.Receivers {
+		s.receiverOrder = append(s.receiverOrder, rc.Name)
 		s.receiverLabels[rc.Name] = rc.Labels
-		for _, c := range rc.TelegramConfigs {
+		s.targets[rc.Name] = nil
+		configs := rc.TelegramConfigs
+		rc.TelegramConfigs = nil
+		list, err := receiver.BuildReceiverIntegrations(rc, t, logger, opts...)
+		if err != nil {
+			return nil, errInvalid
+		}
+		for i, c := range configs {
 			if c.Timeout <= 0 || c.Timeout > 10*time.Second {
 				c.Timeout = 10 * time.Second
 			}
-		}
-		list, err := receiver.BuildReceiverIntegrations(rc, t, slog.New(slog.DiscardHandler), opts...)
-		if err != nil {
-			return nil, errInvalid
+			lookup := make(incidentLookup)
+			tg, err := template.FromGlobs(cfg.Templates, lookup.register)
+			if err != nil {
+				return nil, errInvalid
+			}
+			tg.ExternalURL = u
+			n, err := telegram.New(c, tg, logger, opts...)
+			if err != nil {
+				return nil, errInvalid
+			}
+			list = append(list, notify.NewIntegration(n, c, "telegram", i, rc.Name))
+			s.telegramData[endpoint{rc.Name, fmt.Sprintf("telegram/%d", i)}] = lookup
 		}
 		for i := range list {
 			it := &list[i]
@@ -106,7 +129,9 @@ func load(path, externalURL string, opts ...commoncfg.HTTPClientOption) (s *Send
 }
 
 func (s *Sender) Version() string                              { return s.version }
+func (s *Sender) RouteTemplates() *template.Template           { return s.templates }
 func (s *Sender) ReceiverLabels() map[string]map[string]string { return s.receiverLabels }
+func (s *Sender) ReceiverOrder() []string                      { return s.receiverOrder }
 func (s *Sender) Targets() map[string][]string                 { return s.targets }
 func (s *Sender) SendResolved(name, id string) bool {
 	it := s.integrations[endpoint{name, id}]
@@ -125,15 +150,16 @@ func (s *Sender) Send(ctx context.Context, j notification.Job) (err error) {
 		return notification.ErrPermanent
 	}
 	var data struct {
-		Alerts      []model.Alert  `json:"alerts"`
-		GroupLabels model.LabelSet `json:"groupLabels"`
+		Alerts      []deliveryAlert `json:"alerts"`
+		GroupLabels model.LabelSet  `json:"groupLabels"`
+		RouteLabels model.LabelSet  `json:"routeLabels"`
 	}
 	if json.Unmarshal(j.Payload, &data) != nil || len(data.Alerts) == 0 {
 		return notification.ErrPermanent
 	}
 	alerts := make([]*alert.Alert, len(data.Alerts))
 	for i, a := range data.Alerts {
-		alerts[i] = alert.New(a, j.CreatedAt, false)
+		alerts[i] = alert.New(a.Alert, j.CreatedAt, false)
 	}
 	reason := notify.ReasonFirstNotification
 	switch j.Action {
@@ -150,6 +176,17 @@ func (s *Sender) Send(ctx context.Context, j notification.Job) (err error) {
 	ctx = notify.WithGroupKey(ctx, j.GroupID)
 	ctx = notify.WithReceiverName(ctx, j.Receiver)
 	ctx = notify.WithGroupLabels(ctx, data.GroupLabels)
+	if len(data.RouteLabels) > 0 {
+		input := s.templates.Data(j.Receiver, data.GroupLabels, data.RouteLabels, notify.ReasonUnknown.String(), alerts...)
+		render := s.templates.RouteLabelRenderer(input)
+		rendered := make(model.LabelSet, len(data.RouteLabels))
+		for key := range data.RouteLabels {
+			if value, err := render(string(key)); err == nil {
+				rendered[key] = model.LabelValue(value)
+			}
+		}
+		ctx = notify.WithRouteLabels(ctx, rendered)
+	}
 	ctx = notify.WithNow(ctx, j.CreatedAt)
 	ctx = notify.WithNotificationReason(ctx, reason)
 	k := thread{key, j.GroupID}
@@ -160,6 +197,10 @@ func (s *Sender) Send(ctx context.Context, j notification.Job) (err error) {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+	if lookup := s.telegramData[key]; lookup != nil && j.Target == "incident" {
+		defer clear(lookup)
+		lookup.populate(data.Alerts, j.CreatedAt, s.templates.ExternalURL)
 	}
 	if it.Name() == "slack" {
 		// The dispatcher serializes access to each group's store.
@@ -191,5 +232,10 @@ func (s *Sender) Send(ctx context.Context, j notification.Job) (err error) {
 	if flood, ok := errors.AsType[telebot.FloodError](v.Err()); ok {
 		return &notification.RetryAfterError{Delay: time.Duration(min(flood.RetryAfter, 86400)) * time.Second}
 	}
-	return &notification.RetryAfterError{Delay: v.Delay()}
+	retry := &notification.RetryAfterError{Delay: v.Delay()}
+	switch v.Reason() {
+	case notify.DefaultReason, notify.RequestErrorReason, notify.ContextCanceledReason, notify.ContextDeadlineExceededReason:
+		retry.Uncertain = true
+	}
+	return retry
 }

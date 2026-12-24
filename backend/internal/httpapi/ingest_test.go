@@ -53,7 +53,7 @@ func TestIngestSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	h := handler(ctx, "test", s, auth.Policies{Ingest: testSources(t)}, Adapters{})
+	h := handler(ctx, "test", s, auth.Policies{Ingest: testSources(t)}, Adapters{ResolveTimeout: 7 * time.Minute})
 	const body = `[{"labels":{"alertname":"HighLoad","source":"west"}},
 		{"labels":{"alertname":"Recovered"},"startsAt":"2020-01-01T10:00:00Z","endsAt":"2020-01-01T10:01:00Z"}]`
 	for _, source := range []string{"east", "east", "west"} {
@@ -75,6 +75,9 @@ func TestIngestSQLite(t *testing.T) {
 			if err != nil || r.SourceID != source || r.Occurrence.Status != status {
 				t.Fatalf("wrong state: %+v %v", r, err)
 			}
+			if status == alert.Firing && r.Occurrence.ValidUntil.Sub(r.Occurrence.LastSeenAt) != 7*time.Minute {
+				t.Fatal("configured resolve timeout not applied")
+			}
 			events, err := s.Timeline(ctx, r.ID, 0, 10)
 			if err != nil || len(events) != 1 || events[0].Record.Occurrence.StartsAt != r.Occurrence.StartsAt {
 				t.Fatalf("unexpected timeline: %+v %v", events, err)
@@ -94,13 +97,21 @@ func TestAlertmanagerIngest(t *testing.T) {
 		accepted = append(accepted, batch...)
 		return nil
 	}}
-	h := newIngest(store, testSources(t), prometheus.NewRegistry(), true)
+	h := newIngest(store, testSources(t), prometheus.NewRegistry(), Adapters{AlertmanagerIngest: true})
 	const valid = `{"labels":{"job":"api","empty":""}}`
 	for _, tc := range []struct {
 		body          string
 		status, count int
 	}{
 		{`[]`, 200, 0},
+		{`null`, 200, 0},
+		{``, 422, 0},
+		{`[` + valid + `,{}]`, 422, 0},
+		{`[` + valid + `,null]`, 400, 0},
+		{`[` + valid + `,{"labels":null}]`, 422, 0},
+		{`[` + valid + `,{"labels":{}},{"labels":123}]`, 400, 0},
+		{`[` + valid + `,{"labels":{"":"bad"}}]`, 400, 1},
+		{`[` + valid + `,{"labels":{"job":"api"},"generatorURL":"bad url"}]`, 422, 0},
 		{`[` + valid + `,`, 400, 0},
 		{`[` + valid + `,{"labels":123}]`, 400, 0},
 		{`[` + valid + `,{"labels":{}}]`, 400, 1},
@@ -124,7 +135,7 @@ func TestIngestFailures(t *testing.T) {
 		}
 		return errors.New("private database details")
 	}}
-	h := newIngest(store, testSources(t), prometheus.NewRegistry(), false)
+	h := newIngest(store, testSources(t), prometheus.NewRegistry(), Adapters{})
 	const valid = `[{"labels":{"alertname":"HighLoad"}}]`
 	for _, tt := range []struct {
 		source, body string
@@ -157,7 +168,7 @@ func TestIngestBackpressure(t *testing.T) {
 			<-release
 			return nil
 		}}
-		h := newIngest(store, policy, prometheus.NewRegistry(), false)
+		h := newIngest(store, policy, prometheus.NewRegistry(), Adapters{})
 		results := make(chan int, 100)
 		send := func() { results <- post(h, "east", body).Code }
 		for range maxInFlight {
@@ -211,7 +222,7 @@ func TestIngestQueueTimeout(t *testing.T) {
 			<-release
 			return nil
 		}}
-		h := newIngest(store, policy, prometheus.NewRegistry(), false)
+		h := newIngest(store, policy, prometheus.NewRegistry(), Adapters{})
 		for range maxInFlight {
 			go post(h, "east", `[{"labels":{"alertname":"Load"}}]`)
 		}

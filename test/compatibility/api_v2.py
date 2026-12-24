@@ -205,6 +205,13 @@ def compare(am, af):
                   for g in groups), "wrong group membership")
     for receivers in case("receivers", "GET", "/api/v2/receivers", (200, 200)):
         check([r["name"] for r in receivers] == ["sink"], "wrong receivers")
+    for path in (ALERTS, ALERTS + "/groups"):
+        for query in ("active=false&active=yes", "active=nope", "active=", "filter=%zz", "receiver=wrong&receiver=sink"):
+            expected, actual = case("query-binder", "GET", path + "?" + query, (200, 200))
+            check(len(actual) == len(expected), f"wrong selection for {query}")
+        for query in ("filter=%3D", "receiver=%5B", "receiver_matchers=%3D"):
+            expected, actual = case("filter-error", "GET", path + "?" + query, (400, 400))
+            check(actual == expected, f"wrong error for {query}: {actual!r} != {expected!r}")
     statuses = case("status", "GET", "/api/v2/status", (200, 200))
     af_version = subprocess.check_output([AF, "version"], text=True).strip().split()[1]
     for status, expected_version in zip(statuses, ("0.35.1", af_version)):
@@ -260,8 +267,21 @@ def compare(am, af):
     suppression("released", False)
 
     case("empty", "POST", ALERTS, (200, 200), [])
-    for error in case("malformed", "POST", ALERTS, (400, 400), b"["):
-        check(error["code"] == 400 and "unexpected EOF" in error["message"], "wrong JSON error")
+    case("null-batch", "POST", ALERTS, (200, 200), b"null")
+    candidate = {"labels": {"alertname": "MustNotCommit"}}
+    for name, payload, status, code in [
+        ("missing-body", b"", 422, 602),
+        ("malformed", b"[", 400, 400),
+        ("not-array", {}, 400, 400),
+        ("missing-labels", [candidate, {}], 422, 602),
+        ("null-labels", [candidate, {"labels": None}], 422, 602),
+        ("wrong-labels", [candidate, {"labels": []}], 400, 400),
+        ("wrong-value", [candidate, {"labels": {"job": 1}}], 400, 400),
+        ("invalid-start", [candidate, dict(candidate, startsAt="bad")], 400, 400),
+        ("invalid-url", [candidate, dict(candidate, generatorURL="bad url")], 422, 601),
+    ]:
+        expected, actual = case(name, "POST", ALERTS, (status, status), payload)
+        check(expected == actual and actual["code"] == code, f"{name}: {expected} != {actual}")
     mixed = [{"labels": {"alertname": "Valid"}}, {"labels": {}}]
     for error in case("mixed", "POST", ALERTS, (400, 400), mixed):
         check(error == "at least one label pair required", "wrong validation error")
@@ -271,7 +291,106 @@ def compare(am, af):
     _, native = state("resolved", ["Errors", "Valid"], names, "resolved")
     check(native["Latency"]["status"] == "resolved" and
           instant(native["Latency"]["endsAt"]) == instant(stamp(-1)), "resolution missing")
+    future = [
+        dict(labels={"alertname": "Future"}, startsAt=stamp(120), endsAt=stamp(600)),
+        dict(labels={"alertname": "EndOnly"}, endsAt=stamp(600)),
+        dict(labels={"alertname": "FutureLease"}, startsAt=stamp(120)),
+        dict(labels={"alertname": "Implicit", "empty": None}, annotations=None,
+             startsAt=None, endsAt="0001-01-01T00:00:00Z", extra=True),
+    ]
+    invalid = [
+        dict(candidate, startsAt=stamp(900)),
+        dict(candidate, startsAt=stamp(-10), endsAt=stamp(-20)),
+        {"labels": {"": "bad"}},
+        dict(candidate, annotations={"": "bad"}),
+    ]
+    expected, actual = case("multiple-errors", "POST", ALERTS, (400, 400), invalid + future)
+    check(expected == actual and len(actual.splitlines()) == len(invalid), "wrong error order")
+    starts = {}
+    for step in ("initial", "retry"):
+        if step == "retry":
+            case("future-retry", "POST", ALERTS, (200, 200), future)
+        for i, rows in enumerate(case(step + "-periods", "GET", ALERTS, (200, 200))):
+            view = {a["labels"]["alertname"]: a for a in rows}
+            check(set(view) == {"Errors", "Valid", "Future", "EndOnly", "FutureLease", "Implicit"},
+                  f"{step}: unexpected active set {view.keys()}")
+            for name in ("Future", "EndOnly", "FutureLease", "Implicit"):
+                row = view[name]
+                start, updated, end = map(instant, (row["startsAt"], row["updatedAt"], row["endsAt"]))
+                if name in ("Future", "EndOnly"):
+                    check(end == instant(stamp(600)), "wrong explicit lease")
+                else:
+                    check(abs((end - updated).total_seconds() - 300) < 0.01, "wrong default lease")
+                if name != "Implicit":
+                    check(start == instant(stamp(600 if name == "EndOnly" else 120)),
+                          f"{step}: wrong reported start for {name}: {start}")
+                else:
+                    check(start <= updated, "period starts after observation")
+                check(start == starts.setdefault((i, name), start), "retry changed start")
+    case("end-only-resolution", "POST", ALERTS, (200, 200),
+         [dict(implicit, endsAt=datetime.now(timezone.utc).isoformat())])
+    for rows in case("end-only-state", "GET", ALERTS, (200, 200)):
+        check(all(a["labels"] != implicit["labels"] for a in rows), "missing inferred resolution")
+    wide = {f"k{i}": "x" for i in range(10000)}
+    wide["k" * 257] = "v" * 16385
+    batch = [dict(labels={"alertname": "Wide", "instance": str(i)}) for i in range(1000)]
+    batch.append(dict(labels=dict(wide, alertname="Wide"), annotations=wide))
+    payload = json.dumps(batch).encode().rjust(2**21 + 1)
+    case("wide-batch", "POST", ALERTS, (200, 200), payload)
+    views = case("wide-read", "GET", ALERTS + "?filter=alertname%3DWide", (200, 200))
+    for rows in views:
+        check(len(rows) == len(batch), "truncated batch")
+        row, = [a for a in rows if "instance" not in a["labels"]]
+        check(row["labels"] == batch[-1]["labels"] and row["annotations"] == wide, "truncated metadata")
     print("PASS: API v2 differential checks")
+
+
+def periods(am, root):
+    now = datetime.now(timezone.utc).replace(microsecond=123000)
+
+    def stamp(seconds):
+        return (now + timedelta(seconds=seconds)).isoformat()
+
+    previous = {}
+
+    def step(name, start, end, expected, note):
+        labels = {"alertname": name}
+        body = json.dumps([dict(labels=labels, startsAt=stamp(start), endsAt=stamp(end),
+                                annotations={"summary": note},
+                                generatorURL=f"https://example.invalid/{note}")])
+        for host in (am, af):
+            before = datetime.now(timezone.utc) - timedelta(milliseconds=1)
+            check(request(host, "POST", ALERTS, body) == (200, b""), f"{name}: POST")
+            code, data = request(host, "GET", ALERTS)
+            rows = [r for r in json.loads(data) if r["labels"] == labels]
+            check(code == 200 and len(rows) == int(expected is not None), f"{name}: {rows}")
+            if rows:
+                row, = rows
+                actual = tuple(instant(row[k]) for k in ("startsAt", "endsAt"))
+                check(actual == tuple(instant(stamp(s)) for s in expected), f"{name}: {row}")
+                updated = instant(row["updatedAt"])
+                check(before <= updated <= datetime.now(timezone.utc) and
+                      updated >= previous.get((host, name), before), f"{name}: stale updatedAt")
+                previous[host, name] = updated
+                check(row["annotations"] == {"summary": note} and
+                      row["generatorURL"].endswith("/" + note), f"{name}: stale metadata")
+        print(f"periods {name} ({start},{end}) -> {expected}: OK")
+
+    with server(AF, root) as af:
+        step("Overlap", -60, 600, (-60, 600), "open")
+        step("Overlap", -10, 900, (-60, 900), "extend")
+        step("Reverse", -10, 300, (-10, 300), "open")
+        step("Reverse", -60, 600, (-60, 600), "earlier")
+        step("Reopen", -60, -30, None, "closed")
+    with server(AF, root) as af:
+        step("Overlap", -60, -1, None, "close")
+        step("Reopen", -60, 600, (-60, 600), "reopened")
+        step("Reverse", -60, 600, (-60, 600), "earlier")
+        step("Reverse", -60, -1, None, "close")
+        step("Short", -60, 900, (-60, 900), "long")
+        step("Short", -60, 90, (-60, 900), "short")
+        step("Short", -60, -1, None, "close")
+        step("Short", -60, -1, None, "close")
 
 
 if __name__ == "__main__":
@@ -282,5 +401,7 @@ if __name__ == "__main__":
     for binary in (AM, AF):
         print(binary.name, hashlib.sha256(binary.read_bytes()).hexdigest())
     with tempfile.TemporaryDirectory() as work:
-        with server(AM, Path(work)) as baseline, server(AF, Path(work)) as observed:
-            compare(baseline, observed)
+        with server(AM, Path(work)) as baseline:
+            with server(AF, Path(work)) as observed:
+                compare(baseline, observed)
+            periods(baseline, Path(work))

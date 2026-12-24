@@ -87,6 +87,28 @@ func TestCompactNegotiation(t *testing.T) {
 	})
 }
 
+func TestDeferredCursor(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	c := deltaCursor{after: 3}
+	if !c.advance(7, ErrDeferred, now) || !c.advance(9, nil, now) || c.replay(now) || c.after != 9 {
+		t.Fatal("deferred page blocked subsequent pages")
+	}
+	now = now.Add(30 * time.Second)
+	if !c.replay(now) || c.after != 3 || c.advance(7, errors.New("invalid"), now) || c.after != 3 {
+		t.Fatal("lost replay position")
+	}
+	if !c.advance(7, ErrDeferred, now) || c.replay(now.Add(time.Minute)) {
+		t.Fatal("slow replay must reach the previous high water mark")
+	}
+	now = now.Add(time.Minute)
+	if !c.advance(10, nil, now) || c.replay(now) || !c.replay(now.Add(time.Minute)) || c.after != 3 {
+		t.Fatal("missing or immediate second replay")
+	}
+	if !c.advance(10, nil, now) || c.replay(now.Add(time.Hour)) {
+		t.Fatal("replayed a fully applied page")
+	}
+}
+
 func TestDeltaPull(t *testing.T) {
 	t.Parallel()
 	a := &deltaState{failRead: true}

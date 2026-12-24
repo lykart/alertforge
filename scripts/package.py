@@ -4,6 +4,7 @@
 import gzip
 import hashlib
 import platform
+import posixpath
 import re
 import shutil
 import subprocess
@@ -11,9 +12,24 @@ import sys
 import tarfile
 import tempfile
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_links(package, names):
+    for name in names:
+        if not name.endswith(".md"):
+            continue
+        text = package.extractfile(name).read().decode()
+        for inline, reference in re.findall(r"\]\(([^ )]+)\)|^\[[^\]]+\]:\s*(\S+)", text, re.M):
+            url = urlsplit(inline or reference)
+            if url.scheme or url.netloc or not url.path:
+                continue
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(url.path)))
+            if target not in names and not any(item.startswith(target + "/") for item in names):
+                raise RuntimeError(f"Broken archive link in {name}: {url.path}")
 
 
 def build(repo, version):
@@ -42,11 +58,23 @@ def build(repo, version):
             raise RuntimeError(f"Checksum mismatch: {archive.name}")
         with tarfile.open(archive) as package:
             names = set(package.getnames())
-            required = {"alertforge", "alertforge.yaml", "LICENSE", "docs/install.md", "docs/openapi.yaml",
-                        "docs/ha.md", "docs/access.md", "docs/transfer.md", "docs/helm.md",
-                        "deploy/helm/alertforge/Chart.yaml", "deploy/helm/alertforge/templates/_helpers.tpl"}
-            if not required <= names or any(Path(n).name == "IMPLEMENTATION.md" or
-                                             Path(n).suffix in {".db", ".dsn", ".key"} for n in names):
+            check_links(package, names)
+            required = {"alertforge", "alertforge.yaml", "LICENSE", "docs/guides/install.md", "docs/openapi.yaml",
+                         "docs/guides/ha.md", "docs/guides/access.md", "docs/guides/transfer.md", "docs/guides/helm.md",
+                         "docs/images/overview.png", "docs/images/incidents.png", "docs/images/replay.png",
+                         "docs/images/correlation.png", "docs/images/routing.png", "docs/images/comparison.png",
+                         "docs/reference/configuration.md", "frontend/src/routing-example.yaml",
+                         "docs/benchmarks/performance.md", "examples/migration/alertmanager.yaml",
+                         "deploy/helm/alertforge/Chart.yaml", "deploy/helm/alertforge/templates/_helpers.tpl",
+                         "examples/rules/suppression.yaml", "examples/rules/candidate.yaml",
+                         "examples/rules/tests.yaml", "examples/integrations/local.yaml",
+                         "examples/notifications/receivers.yaml", "examples/notifications/templates/telegram.tmpl",
+                         "examples/notifications/templates/incident.tmpl"}
+            required.update(path.relative_to(repo).as_posix() for path in (repo / "examples/production").rglob("*")
+                            if path.is_file() and path.name != ".gitignore")
+            private = {"IMPLEMENTATION.md", "security_best_practices_report.md", ".env"}
+            if not required <= names or any(Path(n).name in private or
+                                             Path(n).suffix in {".db", ".dsn", ".key", ".log"} for n in names):
                 raise RuntimeError(f"Unexpected contents: {archive.name}")
             if target == native:
                 install = dist / "trial"
@@ -55,6 +83,8 @@ def build(repo, version):
                 if subprocess.check_output([binary, "version"], cwd=install, text=True).strip() != f"alertforge {version}":
                     raise RuntimeError("Unexpected binary version")
                 subprocess.run([binary, "validate"], cwd=install, check=True)
+                subprocess.run([binary, "check-rules", "--rules", "examples/rules/candidate.yaml",
+                                "--fixtures", "examples/rules/tests.yaml"], cwd=install, check=True)
                 subprocess.run([binary, "migrate"], cwd=install, check=True)
                 subprocess.run(["helm", "lint", "--strict", "deploy/helm/alertforge"], cwd=install, check=True)
         artifacts.append(archive)

@@ -3,7 +3,7 @@
 The current build is a development preview. A passing local suite verifies
 the recorded expectations, including known differences. It does not qualify
 the build for publication. The [roadmap](roadmap.md#release-gates) and
-[versioned comparison](alertmanager-compatibility.md) define the public gate.
+[versioned comparison](reference/alertmanager-compatibility.md) define the public gate.
 
 ## Supported contracts
 
@@ -13,8 +13,8 @@ the build for publication. The [roadmap](roadmap.md#release-gates) and
   enables 200 responses and partial acceptance on validation errors. See the
   [ingestion decision](adr/0007-ingestion.md) and [OpenAPI](openapi.yaml).
   Metrics are scraped at `/metrics`; this is not a remote-write endpoint.
-- Use [Companion](companion.md) for Alertmanager v4 grouped webhooks
-  and optional v2 reconciliation, and [Gateway](gateway.md) to publish
+- Use [Companion](guides/companion.md) for Alertmanager v4 grouped webhooks
+  and optional v2 reconciliation, and [Gateway](guides/gateway.md) to publish
   selected subjects upstream. Neither mode is needed for standalone use.
 - Use the native `/api/v1` resources for history, rules, simulation,
   notifications and silences. Never substitute native history for the
@@ -27,8 +27,9 @@ the build for publication. The [roadmap](roadmap.md#release-gates) and
   version with a migration guide. Clients must tolerate additional fields.
   Keep `alertforge.io/v1alpha1` document kinds explicit. Unknown fields
   fail validation. Preserve old configuration fixtures; a new incompatible
-  configuration requires its own `apiVersion`. [Alertmanager import](import.md)
-  is an assessment, not an automatic conversion for production.
+  configuration requires its own `apiVersion`. [Alertmanager import](guides/import.md)
+  provides a selection assessment or a runnable private migration directory.
+  Compare actual deliveries before switching senders.
 
 ## Reproduce from a full checkout
 
@@ -38,15 +39,23 @@ Set `AM_BIN` to the verified directory with both v0.35.1 binaries.
 
 ```sh
 task check
+task test:security
 task test:contracts
 task integration
 task test:ha
 task test:ha-delivery
+task test:gossip
+task test:partition
 task test:api-v2
+task test:amtool
+task test:reload
 task test:routes
+task test:migration
 task test:companion
 task test:gateway
+task test:telegram
 task test:ui
+task test:oidc
 task e2e
 task restore-test
 task test:upgrade
@@ -54,19 +63,31 @@ task test:helm
 task test:package
 ```
 
+`test:security` requires network access to the Go vulnerability database,
+the Go module proxy and the npm registry. It checks Go source and binary
+reachability and the console, website and browser test npm lockfiles.
+
+`test:amtool` runs the pinned client against both servers to compare
+standalone cluster status, alert submission, filtering and the silence
+lifecycle. `test:oidc` requires OpenSSL 3+ and runs an isolated
+[Keycloak browser test](guides/access.md#local-keycloak-test).
+
 `test:contracts` regenerates types in a temporary directory, checks
 request and response assignability against `f9fe5ad` and validates its six
 configuration examples. Structural types do not prove semantic compatibility.
 `test:upgrade` starts the schema 7 binary from `c08ad80`, backs up seeded
 data, migrates to schema 8 and runs the previous binary on a fresh restore.
 It also tests empty installs on SQLite, PostgreSQL and hybrid storage.
-Use [the recovery procedure](install.md) for an actual upgrade.
+Use [the recovery procedure](guides/install.md) for an actual upgrade.
 
 `test:package` checks **committed HEAD** in a disposable clone. It validates
-three archive checksums and contents and runs the native binary and Helm
+three archive checksums, relative documentation links and all six console
+screenshots. In binary archives, links to tests and backend sources point to
+the packaged Git revision on GitHub and require that revision to be public.
+The check also runs the native binary and Helm
 lint from an extracted archive. No release is published. Preserve the
 commit, tool versions, checksums, test output and observed differences
 for every candidate. Separately test Helm installation and upgrade on an
 isolated cluster and record actual OCI digests before public distribution.
-Pending matrix rows, missing evidence and untested deployment paths block
-a full-parity claim.
+Missing evidence for the stable HTTP contract or required deployment
+paths blocks release. Optional upstream features are tracked separately.

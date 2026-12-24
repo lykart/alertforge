@@ -11,17 +11,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/alertmanager/dispatch"
 	"go.yaml.in/yaml/v4"
 	"go.yaml.in/yaml/v4/plugin/loaderlimits"
 
 	"github.com/lykart/alertforge/internal/history"
 	"github.com/lykart/alertforge/internal/rules"
+	"github.com/lykart/alertforge/internal/suppression"
 )
 
 const (
 	maxDocumentBytes = 256 << 10
-	maxRoutes        = 32
-	maxGroupBy       = 8
+	maxCELRoutes     = 32
+	maxYAMLDepth     = 80
 	maxEscalations   = 5
 	maxInterval      = 30 * 24 * time.Hour
 	apiVersion       = "alertforge.io/v1alpha1"
@@ -33,25 +35,39 @@ var (
 )
 
 type Policy struct {
-	Version string
-	Routes  []Route
+	Version      string
+	Routes       []Route
+	tree         *dispatch.Route
+	routeYAML    string
+	treeIndex    []int
+	mergeSources bool
+	calendar     *suppression.Policy
+	hasIntervals bool
 }
 
 type Route struct {
-	Name           string
-	Target         string
-	Match          string
-	Receiver       string
-	GroupBy        []string
-	GroupWait      time.Duration
-	GroupInterval  time.Duration
-	RepeatInterval time.Duration
-	SendResolved   bool
-	Continue       bool
-	Bypass         bool
-	Escalations    []Escalation
-	matcher        *rules.Set
+	Name                string
+	Depth               int `json:"-"`
+	Target              string
+	Match               string
+	Receiver            string
+	GroupBy             []string
+	GroupWait           time.Duration
+	GroupInterval       time.Duration
+	RepeatInterval      time.Duration
+	SendResolved        bool
+	Continue            bool
+	Bypass              bool
+	Escalations         []Escalation
+	GroupByAll          bool              `json:",omitempty"`
+	Labels              map[string]string `json:",omitempty"`
+	MuteTimeIntervals   []string          `json:",omitempty"`
+	ActiveTimeIntervals []string          `json:",omitempty"`
+	node                *dispatch.Route
+	matcher             *rules.Set
 }
+
+func (p *Policy) GroupBySource() bool { return !p.mergeSources }
 
 type Escalation struct {
 	After    time.Duration
@@ -68,27 +84,33 @@ func Parse(data []byte) (*Policy, error) {
 		return nil, fmt.Errorf("document exceeds %d bytes", maxDocumentBytes)
 	}
 	var root yaml.Node
-	if err := yaml.Load(data, &root, yaml.WithPlugin(loaderlimits.New(loaderlimits.DepthValue(8)))); err != nil {
-		return nil, fmt.Errorf("invalid policy document: %w", err)
+	if err := yaml.Load(data, &root, yaml.WithPlugin(loaderlimits.New(loaderlimits.DepthValue(maxYAMLDepth)))); err != nil {
+		return nil, errors.New("invalid policy document")
 	}
 	if len(root.Content) != 1 {
 		return nil, errors.New("expected one policy document")
 	}
-	fields, err := mapping(root.Content[0], "document", "apiVersion", "kind", "routes")
+	fields, err := mapping(root.Content[0], "document", "apiVersion", "kind", "routes", "alertmanager_route", "group_by_source")
 	if err != nil {
 		return nil, err
 	}
 	if fields["apiVersion"].Value != apiVersion {
-		return nil, fmt.Errorf("apiVersion must be %s", apiVersion)
+		return nil, fmt.Errorf("document.apiVersion must be %s", apiVersion)
 	}
 	if fields["kind"].Value != "RoutingPolicy" {
 		return nil, errors.New("kind must be RoutingPolicy")
 	}
-	nodes := fields["routes"].Content
-	if len(nodes) == 0 || len(nodes) > maxRoutes {
-		return nil, fmt.Errorf("routes must contain 1 to %d entries", maxRoutes)
+	p := &Policy{mergeSources: strings.EqualFold(fields["group_by_source"].Value, "false")}
+	if node, ok := fields["alertmanager_route"]; ok {
+		if _, both := fields["routes"]; both {
+			return nil, errors.New("specify only one of routes or alertmanager_route")
+		}
+		return p.parseTree(&node)
 	}
-	p := &Policy{}
+	nodes := fields["routes"].Content
+	if len(nodes) == 0 || len(nodes) > maxCELRoutes {
+		return nil, fmt.Errorf("routes must contain 1 to %d entries", maxCELRoutes)
+	}
 	seen := make(map[string]bool)
 	for i, node := range nodes {
 		r, err := parseRoute(node, fmt.Sprintf("routes[%d]", i))
@@ -101,10 +123,15 @@ func Parse(data []byte) (*Policy, error) {
 		seen[r.Name] = true
 		p.Routes = append(p.Routes, r)
 	}
+	return p.versioned()
+}
+
+func (p *Policy) versioned() (*Policy, error) {
 	effective, err := json.Marshal(struct {
-		APIVersion string
-		Routes     []Route
-	}{apiVersion, p.Routes})
+		APIVersion   string
+		Routes       []Route
+		MergeSources bool `json:",omitempty"`
+	}{apiVersion, p.Routes, p.mergeSources})
 	if err != nil {
 		return nil, err
 	}
@@ -137,13 +164,12 @@ func parseRoute(node *yaml.Node, path string) (Route, error) {
 	if r.Bypass && r.Target != "alert" {
 		return Route{}, fmt.Errorf("%s.bypass can only be enabled for alerts", path)
 	}
-	if len(f["group_by"].Content) > maxGroupBy {
-		return Route{}, fmt.Errorf("%s.group_by must contain at most %d labels", path, maxGroupBy)
-	}
+	seenLabels := make(map[string]bool, len(f["group_by"].Content))
 	for i, label := range f["group_by"].Content {
-		if !plainNode(label, yaml.ScalarNode, "!!str") || !labelName.MatchString(label.Value) || slices.Contains(r.GroupBy, label.Value) {
+		if !plainNode(label, yaml.ScalarNode, "!!str") || !labelName.MatchString(label.Value) || seenLabels[label.Value] {
 			return Route{}, fmt.Errorf("%s.group_by[%d]: expected a unique label name", path, i)
 		}
+		seenLabels[label.Value] = true
 		r.GroupBy = append(r.GroupBy, label.Value)
 	}
 	for _, field := range []struct {
@@ -219,11 +245,15 @@ func mapping(node *yaml.Node, path string, allowed ...string) (map[string]yaml.N
 			return nil, fmt.Errorf("%s: duplicate field", at)
 		}
 		switch key.Value {
+		case "alertmanager_route":
+			if !plainNode(value, yaml.MappingNode, "!!map") {
+				return nil, fmt.Errorf("%s must be a mapping", at)
+			}
 		case "routes", "group_by", "escalations":
 			if !plainNode(value, yaml.SequenceNode, "!!seq") {
 				return nil, fmt.Errorf("%s must be a sequence", at)
 			}
-		case "send_resolved", "continue", "bypass":
+		case "send_resolved", "continue", "bypass", "group_by_source":
 			if !plainNode(value, yaml.ScalarNode, "!!bool") {
 				return nil, fmt.Errorf("%s must be a boolean", at)
 			}

@@ -2,6 +2,7 @@ apiVersion: alertforge.io/v1alpha1
 kind: Configuration
 server:
   listen: ":9093"
+  alertmanager_ingest: true
 storage:
   state:
     driver: sqlite

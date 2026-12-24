@@ -73,6 +73,7 @@ func firstObservation(o Observation) Result {
 	}
 	if o.Status == Firing {
 		current.GeneratorURL = o.GeneratorURL
+		current.ReportedStart = o.ReportedStart
 	}
 	return Result{Current: current, Change: change}
 }
@@ -92,11 +93,15 @@ func renew(next Occurrence, o Observation) Result {
 		next.EndsAt = time.Time{}
 		change = Restored
 	}
-	if change == Renewed && o.ObservedAt.Equal(next.LastSeenAt) && o.ValidUntil.Equal(next.ValidUntil) &&
+	earlier := !next.ReportedStart.IsZero() && o.ReportedStart.Before(next.ReportedStart)
+	if !earlier && change == Renewed && o.ObservedAt.Equal(next.LastSeenAt) && o.ValidUntil.Equal(next.ValidUntil) &&
 		o.GeneratorURL == next.GeneratorURL {
 		return Result{Current: next, Change: Unchanged}
 	}
 	next.GeneratorURL = o.GeneratorURL
+	if earlier {
+		next.ReportedStart = o.ReportedStart
+	}
 	next.LastSeenAt = o.ObservedAt
 	next.ValidUntil = o.ValidUntil
 	next.Revision++
@@ -108,12 +113,16 @@ func Expire(current Occurrence, now time.Time) (Occurrence, bool) {
 	if current.Status != Firing || now.Before(current.ValidUntil) {
 		return current, false
 	}
+	reported := current.ReportedStart
 	current.close(Expired, current.ValidUntil)
+	current.ReportedStart = reported
+	current.ImplicitEnd = false
 	return current, true
 }
 
 func (o *Occurrence) close(status Status, at time.Time) {
 	o.GeneratorURL = ""
+	o.ReportedStart = time.Time{}
 	o.Status = status
 	o.EndsAt = at
 	o.ValidUntil = time.Time{}

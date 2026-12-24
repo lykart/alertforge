@@ -9,6 +9,7 @@ func TestAuthConfiguration(t *testing.T) {
 		"  ingest: {type: none}\n" +
 		"  api: " + bearer + "\n" +
 		"  silences: " + bearer + "\n" +
+		"  reload: " + bearer + "\n" +
 		"  metrics: " + bearer + "\n" +
 		"  probes: " + bearer + "\n" +
 		"sources: []\n"))
@@ -23,7 +24,7 @@ func TestAuthConfiguration(t *testing.T) {
 		t.Fatalf("ingest policy: %+v", auth.Ingest)
 	}
 	want := Source{ID: "reader", TokenFile: "/missing/token"}
-	for _, policy := range []*Policy{auth.API, auth.Silences, auth.Metrics, auth.Probes} {
+	for _, policy := range []*Policy{auth.API, auth.Silences, auth.Reload, auth.Metrics, auth.Probes} {
 		if policy == nil || policy.Type != "bearer" || len(policy.Sources) != 1 || policy.Sources[0] != want {
 			t.Fatalf("bearer policy: %+v", policy)
 		}
@@ -64,6 +65,9 @@ func TestAuthConfigurationInvalid(t *testing.T) {
 		"unknown policy":      "{internal: {type: none}}",
 		"null API":            "{api: null}",
 		"null silences":       "{silences: null}",
+		"null reload":         "{reload: null}",
+		"reload users":        "{reload: {type: basic}}",
+		"reload roles":        "{reload: {type: basic, users_file: users, roles: [missing]}}",
 		"silences source ID":  "{silences: {type: none, source_id: example}}",
 		"silences users":      "{silences: {type: basic}}",
 		"silences bearer":     "{silences: {type: bearer, sources: []}}",

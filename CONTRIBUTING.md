@@ -29,7 +29,8 @@ containers and volumes on exit. Use `task measure` for a SQLite baseline.
 Use `task dev` to run a disposable anonymous SQLite server on loopback
 port 19093 and Vite at http://127.0.0.1:5173/ui/. POST synthetic alerts to
 port 19093. Frontend edits reload automatically; rebuild for Go changes.
-Run `docker compose -p alertforge-ui -f compose.dev.yaml down -v` to clean up.
+Run `docker compose --project-directory . -p alertforge-ui -f deploy/compose/dev.yaml down -v` to clean up.
+
 For local Vite with an existing server, run `task frontend:install` then
 `npm --prefix frontend run dev`. The `/api` proxy defaults to
 `http://127.0.0.1:9093`; override it with `ALERTFORGE_PROXY`.
@@ -44,6 +45,26 @@ Edit SQL in `backend/internal/storage/queries.sql` and versioned Goose migration
 Run `task generate` with sqlc 1.31.1 and commit the regenerated bindings.
 Use the common SQL subset and reference positional parameters in numeric
 order: SQLite assigns slots in order of first appearance.
+
+## Project website
+
+The static Astro site in `website/` is separate from the embedded console.
+Use `task website:dev` for local development and `task website:build` to
+build the site into `website/dist/`. The build reuses the screenshots in
+`docs/images/`. Only the generated site is uploaded to Pages.
+
+Both tasks build the interactive demo under `demo/` from the same console
+sources as the server. `task website:demo` rebuilds just the demo in
+`website/public/demo/` after a Go or console change. Run `task test:demo`
+after `task website:build` to check the static artifact in Chromium.
+See [ADR 0039](docs/adr/0039-browser-demo.md) for the browser boundaries.
+
+For the first deployment, select **GitHub Actions** as the source in
+**Settings → Pages**. Run **Actions → Website → Run workflow** on the
+default branch. The workflow reads the base path from the repository's
+Pages settings. Deployment is manual and independent of application releases.
+
+## Packaging
 
 Run `task image` to build the container. With GoReleaser v2 installed,
 `task snapshot` builds local Linux amd64/arm64 and macOS arm64 archives

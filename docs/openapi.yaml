@@ -37,6 +37,49 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {description: Insufficient privileges}
         '503': {description: Shutting down or State unavailable}
+  /-/healthy:
+    get:
+      operationId: alertmanagerHealth
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: Process is running}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+    head:
+      operationId: alertmanagerHealthHead
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: Process is running}
+        '401': {description: Authentication required}
+        '403': {description: Insufficient privileges}
+  /-/ready:
+    get:
+      operationId: alertmanagerReady
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: State is available and the process is accepting traffic}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: Shutting down or State unavailable}
+    head:
+      operationId: alertmanagerReadyHead
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: State is available and the process is accepting traffic}
+        '401': {description: Authentication required}
+        '403': {description: Insufficient privileges}
+        '503': {description: Shutting down or State unavailable}
+  /-/reload:
+    post:
+      operationId: reloadNotifications
+      description: Reload notification settings when auth.reload is configured. Browser requests are denied.
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: Notification settings applied}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Browser request or insufficient privileges}
+        '404': {description: HTTP reload disabled}
+        '500': {description: Reload rejected; previous settings retained}
   /metrics:
     get:
       operationId: metrics
@@ -53,7 +96,7 @@ paths:
   /api/v2/status:
     get:
       operationId: getAlertmanagerStatus
-      description: AlertForge build, process start and public receiver projection. Cluster refers to gossip only.
+      description: AlertForge build, process start and public routing configuration. Cluster refers to gossip only.
       responses:
         '200':
           description: Server status
@@ -124,6 +167,9 @@ paths:
         '403': {description: Forbidden write}
         '404': {description: Unknown silence or disabled policy}
         '409': {description: Concurrent change}
+        '413': {description: Request exceeds 64 KiB or matcher work exceeds 256 units}
+        '415': {description: Unsupported content type}
+        '422': {description: Silence schema validation failed}
   /api/v2/silence/{id}:
     parameters:
       - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
@@ -138,6 +184,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {description: Insufficient privileges}
         '404': {description: Unknown silence or disabled policy}
+        '422': {description: Invalid silence UUID}
     delete:
       operationId: expireV2Silence
       description: Requires auth.silences. Expire the current revision and retain its audit history.
@@ -147,6 +194,7 @@ paths:
         '403': {description: Forbidden write}
         '404': {description: Unknown silence or disabled policy}
         '409': {description: Concurrent change}
+        '422': {description: Invalid silence UUID}
   /api/v2/alerts/groups:
     get:
       operationId: listActiveGroups
@@ -167,9 +215,10 @@ paths:
                 type: array
                 items:
                   type: object
-                  required: [labels, receiver, alerts]
+                  required: [labels, routeLabels, receiver, alerts]
                   properties:
                     labels: {type: object, additionalProperties: {type: string}}
+                    routeLabels: {type: object, additionalProperties: {type: string}}
                     receiver: {$ref: '#/components/schemas/Receiver'}
                     alerts: {type: array, items: {$ref: '#/components/schemas/ActiveAlert'}}
         '400': {description: Invalid filter}
@@ -221,8 +270,11 @@ paths:
       operationId: ingestAlerts
       security: [{basicAuth: []}, {bearerAuth: []}, {}]
       description: |
-        Requires auth.ingest. Atomic nonempty batch by default, at most 2 MiB.
-        With server.alertmanager_ingest, an empty array succeeds and valid
+        Requires auth.ingest. Native mode accepts 1–1000 alerts, at most 2 MiB,
+        and up to 128 labels and 128 annotations per alert, atomically.
+        With server.alertmanager_ingest, up to 10000 alerts and 4 MiB per
+        request are allowed, without a separate label or annotation count
+        limit. An empty array succeeds and valid
         siblings may commit on a 400 validation error. Structural errors reject
         the entire batch. Source is assigned by policy. Use stable starts for retries.
         Omitted or zero timestamps use the server's lifecycle inference.
@@ -234,7 +286,7 @@ paths:
             schema:
               type: array
               minItems: 0
-              maxItems: 1000
+              maxItems: 10000
               items:
                 type: object
                 additionalProperties: false
@@ -243,12 +295,10 @@ paths:
                   labels:
                     type: object
                     minProperties: 1
-                    maxProperties: 128
                     propertyNames: {minLength: 1}
                     additionalProperties: {type: string}
                   annotations:
                     type: object
-                    maxProperties: 128
                     propertyNames: {minLength: 1}
                     additionalProperties: {type: string}
                   startsAt: {type: string, format: date-time}
@@ -262,6 +312,7 @@ paths:
         '403': {description: Insufficient privileges}
         '413': {description: Body or field limits exceeded}
         '415': {description: Unsupported content type or encoding}
+        '422': {description: Alertmanager schema validation failed in compatibility mode}
         '503': {description: Storage or ingestion capacity unavailable}
   /auth/session:
     get:
@@ -453,6 +504,26 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Companion'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v1/policies:
+    get:
+      operationId: activePolicies
+      summary: Read the running instance's correlation and routing policies for simulation
+      responses:
+        '200':
+          description: Validated YAML without comments. An empty string indicates a disabled policy.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [correlation, routing]
+                properties:
+                  correlation: {type: string}
+                  routing: {type: string}
+                  correlationOverview: {$ref: '#/components/schemas/CorrelationOverview'}
+                  routingOverview: {$ref: '#/components/schemas/RoutingOverview'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: Busy}
   /api/v1/suppression:
     get:
       operationId: suppressionState
@@ -571,6 +642,62 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '503': {description: State unavailable or busy}
+  /api/v1/correlation/incidents:
+    get:
+      operationId: correlationIncidents
+      summary: Current open incident IDs by correlation group ID
+      responses:
+        '200':
+          description: Open incident references, independent of the incident list cursor
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {type: array, items: {type: string}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: State unavailable or busy}
+  /api/v1/routing/compare:
+    post:
+      operationId: compareRouting
+      summary: Simulate both routing policies on the same recorded inputs
+      parameters:
+        - {name: from, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: true, schema: {type: string, format: date-time}}
+      requestBody:
+        $ref: '#/components/requestBodies/PolicyPair'
+      responses:
+        '200':
+          description: Traces and firing occurrences never selected or covered by a routed incident.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RoutingComparison'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request, recording or trace limit exceeded}
+        '415': {description: Expected application/json}
+        '422': {$ref: '#/components/responses/RuleError'}
+        '503': {description: Unavailable, busy or deadline exceeded}
+  /api/v1/correlation/compare:
+    post:
+      operationId: compareCorrelation
+      summary: Evaluate both correlation policies on one journal snapshot
+      parameters:
+        - {name: at, in: query, required: true, schema: {type: string, format: date-time}}
+      requestBody:
+        $ref: '#/components/requestBodies/PolicyPair'
+      responses:
+        '200':
+          description: Group membership at the same cutoff for each policy.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CorrelationComparison'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request, recording or group limit exceeded}
+        '415': {description: Expected application/json}
+        '422': {$ref: '#/components/responses/RuleError'}
+        '503': {description: Unavailable, busy or deadline exceeded}
   /api/v1/routing/trace:
     post:
       operationId: traceRoutes
@@ -602,7 +729,7 @@ paths:
   /api/v1/incidents:
     get:
       operationId: listIncidents
-      summary: Latest shadow decisions in descending decision order
+      summary: Latest incident decisions in descending decision order
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/AfterDecision'
@@ -617,7 +744,7 @@ paths:
   /api/v1/incidents/{id}:
     get:
       operationId: incidentDecisions
-      summary: Decision snapshots for a shadow incident, newest first
+      summary: Decision snapshots for an incident, newest first
       parameters:
         - name: id
           in: path
@@ -979,6 +1106,17 @@ paths:
                 type: string
 components:
   requestBodies:
+    PolicyPair:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [baseline, candidate]
+            additionalProperties: false
+            properties:
+              baseline: {type: string}
+              candidate: {type: string}
     Document:
       required: true
       content:
@@ -1136,7 +1274,7 @@ components:
         matchers:
           type: array
           minItems: 1
-          maxItems: 16
+          description: Up to 256 units. Each exact matcher costs one unit and each regex matcher costs eight.
           items:
             type: object
             required: [name, value, isRegex]
@@ -1299,10 +1437,15 @@ components:
     NotificationStatus:
       type: string
       enum: [shadow, pending, sending, retry, delivered, failed, obsolete]
+    NotificationMode:
+      type: string
+      description: Current native delivery configuration, independent of Gateway and historical job modes.
+      enum: [disabled, shadow, test, live]
     NotificationPage:
       type: object
-      required: [data]
+      required: [data, notificationMode]
       properties:
+        notificationMode: {$ref: '#/components/schemas/NotificationMode'}
         data: {type: array, items: {$ref: '#/components/schemas/NotificationJob'}}
         next: {type: integer}
     NotificationJob:
@@ -1344,6 +1487,88 @@ components:
               name: {type: string}
               sourceId: {type: string}
               sequence: {type: integer}
+    CorrelationOverview:
+      type: object
+      required: [overlap, rules]
+      properties:
+        overlap: {type: string}
+        rules:
+          type: array
+          items:
+            type: object
+            required: [name, match, groupBy, window, missing, crossSource, aggregates]
+            properties:
+              name: {type: string}
+              match: {type: string}
+              groupBy: {type: array, items: {type: string}}
+              window: {type: string}
+              missing: {type: string}
+              crossSource: {type: boolean}
+              aggregates:
+                type: array
+                items:
+                  type: object
+                  required: [name, function, label]
+                  properties:
+                    name: {type: string}
+                    function: {type: string}
+                    label: {type: string}
+    RoutingOverview:
+      type: object
+      required: [tree, groupBySource, routes]
+      properties:
+        tree: {type: boolean}
+        groupBySource: {type: boolean}
+        routes:
+          type: array
+          items:
+            type: object
+            required: [name, target, match, receiver, depth, groupBy, groupWait, groupInterval, repeatInterval, sendResolved, continue, bypass, escalations, muteTimeIntervals, activeTimeIntervals]
+            properties:
+              name: {type: string}
+              target: {type: string}
+              match: {type: string}
+              receiver: {type: string}
+              depth: {type: integer}
+              groupBy: {type: array, items: {type: string}}
+              groupWait: {type: string}
+              groupInterval: {type: string}
+              repeatInterval: {type: string}
+              sendResolved: {type: boolean}
+              continue: {type: boolean}
+              bypass: {type: boolean}
+              muteTimeIntervals: {type: array, items: {type: string}}
+              activeTimeIntervals: {type: array, items: {type: string}}
+              escalations:
+                type: array
+                items:
+                  type: object
+                  required: [after, receiver]
+                  properties:
+                    after: {type: string}
+                    receiver: {type: string}
+    RoutingComparison:
+      type: object
+      required: [baseline, candidate, baselineUnrouted, candidateUnrouted]
+      properties:
+        baseline: {$ref: '#/components/schemas/RoutingTrace'}
+        candidate: {$ref: '#/components/schemas/RoutingTrace'}
+        baselineUnrouted: {type: array, items: {$ref: '#/components/schemas/UnroutedAlert'}}
+        candidateUnrouted: {type: array, items: {$ref: '#/components/schemas/UnroutedAlert'}}
+    UnroutedAlert:
+      type: object
+      required: [id, name, sourceId, sequence]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        sourceId: {type: string}
+        sequence: {type: integer, format: int64}
+    CorrelationComparison:
+      type: object
+      required: [baseline, candidate]
+      properties:
+        baseline: {$ref: '#/components/schemas/Correlation'}
+        candidate: {$ref: '#/components/schemas/Correlation'}
     RoutingTrace:
       type: object
       required: [from, to, version, warnings, decisions]
@@ -1381,8 +1606,9 @@ components:
       enum: [pending, active, recovering, resolved]
     IncidentPage:
       type: object
-      required: [data]
+      required: [data, notificationMode]
       properties:
+        notificationMode: {$ref: '#/components/schemas/NotificationMode'}
         data: {type: array, items: {$ref: '#/components/schemas/IncidentDecision'}}
         next: {type: integer}
     IncidentDecision:

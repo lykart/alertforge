@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -21,7 +22,7 @@ import (
 	"github.com/lykart/alertforge/internal/storage"
 )
 
-func previewRules(ctx context.Context, w http.ResponseWriter, r *http.Request, store reader, q readQuery) {
+func (a Adapters) previewRules(ctx context.Context, w http.ResponseWriter, r *http.Request, store reader, q readQuery) {
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
 		http.Error(w, "Expected application/json", http.StatusUnsupportedMediaType)
@@ -45,7 +46,7 @@ func previewRules(ctx context.Context, w http.ResponseWriter, r *http.Request, s
 		Candidate *string `json:"candidate"`
 	}
 	var input any = &document
-	if r.Pattern == compareRulesRoute {
+	if r.Pattern == compareRulesRoute || r.Pattern == compareRoutingRoute || r.Pattern == compareCorrelationRoute {
 		input = &pair
 	}
 	if jsonv2.Unmarshal(body, input, jsonv2.RejectUnknownMembers(true)) != nil ||
@@ -66,13 +67,23 @@ func previewRules(ctx context.Context, w http.ResponseWriter, r *http.Request, s
 		write(http.StatusUnprocessableEntity, map[string]string{"error": message})
 	}
 	switch r.Pattern {
-	case traceRoute:
-		policy, err := routing.Parse([]byte(*document.YAML))
-		if err != nil {
-			reject(err.Error())
-			return
+	case traceRoute, compareRoutingRoute:
+		parse := func(data []byte) (*routing.Policy, error) {
+			p, err := routing.Parse(data)
+			if err != nil {
+				return nil, err
+			}
+			return p.WithTimeIntervals(a.Calendar)
 		}
-		trace, err := routing.Run(ctx, store, policy, q.filter, time.Now().UTC())
+		policy, candidate, err := parsePolicies(parse, document.YAML, pair.Baseline, pair.Candidate)
+		var trace any
+		if err == nil {
+			if candidate == nil {
+				trace, err = routing.Run(ctx, store, policy, q.filter, time.Now().UTC())
+			} else {
+				trace, err = routing.Compare(ctx, store, policy, candidate, q.filter, time.Now().UTC())
+			}
+		}
 		switch {
 		case errors.Is(err, routing.ErrLimit):
 			http.Error(w, "Narrow the window or simplify the routing policy", http.StatusRequestEntityTooLarge)
@@ -83,13 +94,16 @@ func previewRules(ctx context.Context, w http.ResponseWriter, r *http.Request, s
 		default:
 			write(http.StatusOK, trace)
 		}
-	case correlationRoute:
-		policy, err := correlation.Parse([]byte(*document.YAML))
-		if err != nil {
-			reject(err.Error())
-			return
+	case correlationRoute, compareCorrelationRoute:
+		policy, candidate, err := parsePolicies(correlation.Parse, document.YAML, pair.Baseline, pair.Candidate)
+		var report any
+		if err == nil {
+			if candidate == nil {
+				report, err = correlation.Run(ctx, store, policy, q.at, time.Now().UTC())
+			} else {
+				report, err = correlation.Compare(ctx, store, policy, candidate, q.at, time.Now().UTC())
+			}
 		}
-		report, err := correlation.Run(ctx, store, policy, q.at, time.Now().UTC())
 		switch {
 		case errors.Is(err, correlation.ErrLimit):
 			http.Error(w, "Narrow the correlation window or rule set", http.StatusRequestEntityTooLarge)
@@ -123,14 +137,9 @@ func previewRules(ctx context.Context, w http.ResponseWriter, r *http.Request, s
 		}
 		write(http.StatusOK, result)
 	case compareRulesRoute:
-		before, err := rules.Parse([]byte(*pair.Baseline))
+		before, after, err := parsePolicies(rules.Parse, nil, pair.Baseline, pair.Candidate)
 		if err != nil {
-			reject("Baseline: " + err.Error())
-			return
-		}
-		after, err := rules.Parse([]byte(*pair.Candidate))
-		if err != nil {
-			reject("Candidate: " + err.Error())
+			reject(err.Error())
 			return
 		}
 		recording, err := replay.Run(ctx, store, q.filter, time.Now())
@@ -149,4 +158,20 @@ func previewRules(ctx context.Context, w http.ResponseWriter, r *http.Request, s
 		}
 		write(http.StatusOK, report)
 	}
+}
+
+func parsePolicies[T any](parse func([]byte) (*T, error), document, baseline, candidate *string) (*T, *T, error) {
+	if document != nil {
+		policy, err := parse([]byte(*document))
+		return policy, nil, err
+	}
+	before, err := parse([]byte(*baseline))
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", "Baseline", err)
+	}
+	after, err := parse([]byte(*candidate))
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", "Candidate", err)
+	}
+	return before, after, nil
 }

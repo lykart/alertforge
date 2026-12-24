@@ -10,6 +10,8 @@ import (
 	"maps"
 	"slices"
 	"time"
+
+	"github.com/lykart/alertforge/internal/suppression"
 )
 
 var ErrLimit = errors.New("routing trace exceeds decision or evidence limits")
@@ -49,6 +51,7 @@ type Decision struct {
 type group struct {
 	id                string
 	route             *Route
+	groupBy           []string
 	current, sent     map[string]Subject
 	due, opened, last time.Time
 	escalated         int
@@ -57,13 +60,26 @@ type group struct {
 	refresh           bool
 }
 
-func groupKey(version string, r *Route, s Subject, labels map[string]string) string {
-	values := []string{version, r.Name, s.SourceID}
-	if s.SourceID == "" {
-		values = append(values, s.ID)
+func (p *Policy) groupKey(r *Route, s Subject, labels map[string]string) string {
+	values := []string{p.Version, r.Name}
+	if !p.mergeSources {
+		values = append(values, s.SourceID)
+		if s.SourceID == "" {
+			values = append(values, s.ID)
+		}
 	}
-	for _, name := range r.GroupBy {
-		value := labels[name]
+	keys := r.GroupBy
+	if r.GroupByAll {
+		keys = slices.Sorted(maps.Keys(labels))
+	}
+	for _, name := range keys {
+		value, present := labels[name]
+		if r.node != nil {
+			if present {
+				values = append(values, name, value)
+			}
+			continue
+		}
 		if value == "" {
 			values = append(values, "", s.ID)
 			break
@@ -96,6 +112,7 @@ func (q *timers) Pop() any {
 }
 
 type schedule struct {
+	calendar                     *suppression.Policy
 	planning                     bool
 	shadow                       bool
 	memberships, membershipBytes int
@@ -174,6 +191,21 @@ func sortedSubjects(m map[string]Subject) []Subject {
 func (s *schedule) fire(g *group) error {
 	at, r := g.due, g.route
 	d := Decision{At: at, Route: r.Name, Receiver: r.Receiver, Target: r.Target, GroupID: g.id}
+	if r.muted(s.calendar, at) {
+		d.Action, d.Reason = "suppressed", "Route muted or outside active time intervals"
+		if len(g.current) == 0 {
+			delete(s.groups, g.id)
+			d.Subjects = sortedSubjects(g.sent)
+		} else {
+			g.due = s.calendar.NextChange(at)
+			heap.Push(&s.queue, g)
+			d.DueAt = g.due
+			if !s.planning {
+				d.Subjects = sortedSubjects(g.current)
+			}
+		}
+		return s.emit(d)
+	}
 	if len(g.current) == 0 {
 		delete(s.groups, g.id)
 		d.Subjects = sortedSubjects(g.sent)

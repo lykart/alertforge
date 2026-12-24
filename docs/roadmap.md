@@ -8,10 +8,9 @@ passive evaluation. No release automatically switches production routing.
 
 The first local Passive Alert History build at Stage 7 is a **technical
 milestone (not published)**. The first public release is **v0.1.0**. Its scope
-is full standalone and clustered functional coverage of the pinned
-Prometheus Alertmanager baseline, plus AlertForge's own workflows. The
-[compatibility matrix](alertmanager-compatibility.md) defines the baseline,
-evidence and separate requirements for claiming full parity, including HA.
+is replacement through the stable Alertmanager HTTP API, plus AlertForge's
+own workflows. The [compatibility matrix](reference/alertmanager-compatibility.md)
+tracks client contracts and differences, including optional upstream features.
 
 The public v0.1.0 gate requires:
 
@@ -20,11 +19,10 @@ The public v0.1.0 gate requires:
   native delivery, silences, inhibition, schedules, Companion and Gateway.
   Native delivery covers every baseline receiver, including outbound Telegram
   notifications. An interactive Telegram bot is outside this scope.
-- Versioned conformance evidence for all rows in the
-  compatibility matrix, including upstream API, UI workflows, configuration,
-  tooling and integrations.
-- Embedded UI acceptance: Alerts, Timeline, Sources and System, plus the
-  upstream operator workflows in the compatibility matrix.
+- Versioned evidence for stable API v2 and management endpoints, including
+  real Prometheus, Grafana and amtool clients. See [ADR 0033](adr/0033-api-replacement.md).
+- Embedded UI acceptance: Alerts, Timeline, Sources and System, plus
+  native operational workflows.
 - Stage 19 authentication, OIDC, scoped RBAC and administrative audit:
   exercise service credentials, interactive sign-in, authorization on API
   and UI actions, and audit records for privileged changes and denials.
@@ -33,7 +31,7 @@ The public v0.1.0 gate requires:
   tagged OCI images published to GHCR with recorded digests, and Grafana
   dashboards verified against Prometheus metrics for ingestion, storage and
   history lag, routing, suppression and delivery.
-- Optional [Grafana integration](grafana.md): test the built-in Alertmanager
+- Optional [Grafana integration](guides/grafana.md): test the built-in Alertmanager
   source and existing Camptocamp panels against the compatibility API.
   Use Prometheus for metrics and Infinity for extended reads. Add documented
   queries for each new UI resource, including replay, incidents, delivery,
@@ -145,11 +143,11 @@ real deliveries. Missed incidents require labeled ground truth.
 Validate YAML/CEL drafts, preview upstream route selection, and compare
 simulated matches on recorded history from the console.
 
-**Acceptance:** Replay carries its filters into Rules. Changes, additions,
+**Acceptance:** Replay carries its filters into the CEL rules tab of Rule comparison. Changes, additions,
 removals and reordering are visible. Drafts cannot change the active policy,
 read server files or trigger notifications.
 
-## Shadow incidents
+## Correlation and incident tracking
 
 ### Stage 10 — Correlation
 
@@ -203,7 +201,7 @@ continues during a history outage. Logs contain no receiver credentials.
 
 ### Stage 15 — Silences, inhibition and schedules
 
-[Native suppression](suppression.md) includes audited silences, inhibition
+[Native suppression](reference/suppression.md) includes audited silences, inhibition
 matchers, maintenance windows and repeat schedules with explicit time
 zones and separate write permissions.
 
@@ -214,7 +212,7 @@ boundaries, restart and overlapping suppressions have deterministic tests.
 
 ### Stage 16 — Companion
 
-[Companion](companion.md) supports grouped webhook ingestion and API v2 reconciliation, including
+[Companion](guides/companion.md) supports grouped webhook ingestion and API v2 reconciliation, including
 truncation, silences, HA duplicates and missing observations.
 
 **Acceptance:** incomplete snapshots never trigger mass resolution. Mixed
@@ -222,7 +220,7 @@ groups preserve per-alert state. Inferred endings carry distinct evidence.
 
 ### Stage 17 — Gateway and publishing
 
-[Gateway](gateway.md) provides state publication to Alertmanager, lease renewal, synthetic incident
+[Gateway](guides/gateway.md) provides state publication to Alertmanager, lease renewal, synthetic incident
 identities and explicit loop prevention.
 
 **Acceptance:** verify against a real Alertmanager with a local receiver.
@@ -233,7 +231,7 @@ Document fallback routing before enabling any production path.
 
 ### Stage 18 — Discrete events and analytics
 
-[Events](events.md) supports weighted records with stable external IDs,
+[Events](reference/events.md) supports weighted records with stable external IDs,
 generic ingestion, source freshness, bounded distinct counts and daily summaries.
 
 **Acceptance:** repeated and out-of-order events preserve totals. Source
@@ -241,8 +239,8 @@ silence during an outage cannot be mistaken for recovery.
 
 ### Stage 19 — Access and portability
 
-[Access policies](access.md) support optional OIDC, scoped roles and
-administrative audit. [Offline transfer](transfer.md) verifies data before commit.
+[Access policies](guides/access.md) support optional OIDC, scoped roles and
+administrative audit. [Offline transfer](guides/transfer.md) verifies data before commit.
 Authentication, OIDC, RBAC and audit are public v0.1.0 gates; offline
 database transfer can ship later.
 
@@ -253,7 +251,7 @@ Round trips preserve IDs, timestamps, journal order and pending jobs.
 
 ### Stage 20 — Multi-instance PostgreSQL
 
-[PostgreSQL replicas](ha.md) coordinate timers, expiry, outbox leases and
+[PostgreSQL replicas](guides/ha.md) coordinate timers, expiry, outbox leases and
 recovery. [Local failover results](../test/ha/README.md) cover process loss
 under concurrent ingestion. The ordered State writer remains serialized.
 Validate externally visible HA behavior against the baseline before public v0.1.0.
@@ -264,10 +262,10 @@ monitoring guidance. Each SQLite database has one owner.
 
 ### Stage 20.1 — Autonomous replicas
 
-[Gossip HA](gossip.md) coordinates independent SQLite processes. Check
+[Gossip HA](guides/gossip.md) coordinates independent SQLite processes. Check
 silence convergence, webhook deduplication, loss of a sender, isolated
-delivery and stale rejoin with `task test:gossip`. Exercise live network
-partitions and measure capacity separately before production use.
+delivery and stale rejoin with `task test:gossip`. Exercise live 2+1 network
+partitions with `task test:partition` and measure capacity separately before production use.
 
 ### Stage 20.2 — Incremental state exchange
 

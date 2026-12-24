@@ -239,8 +239,11 @@ def main():
     revision = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options",
                                         args.revision + "^{commit}"], text=True).strip()
     image = "alertforge:gossip-" + secrets.token_hex(6)
+    configs = subprocess.check_output(["git", "ls-tree", "-r", "--name-only", revision, "--",
+                                       "deploy/compose/configs/container.yaml", "configs/container.yaml"],
+                                      text=True).splitlines()
     source = subprocess.check_output(["git", "archive", revision, "Dockerfile", ".dockerignore",
-                                      "backend", "frontend", "configs/container.yaml"])
+                                      "backend", "frontend", *configs])
     docker("build", "-q", "-t", image, "-", data=source)
     with ExitStack() as stack:
         stack.callback(docker, "image", "rm", image)

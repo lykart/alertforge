@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ComponentProps } from 'react'
 import { useT } from './i18n'
+import { Calendar } from './components/Calendar'
 
 export type Zone = 'local' | 'utc'
 export const ZoneContext = createContext<Zone>('local')
@@ -49,26 +50,57 @@ type Props = Omit<ComponentProps<'input'>, 'value' | 'defaultValue' | 'onChange'
   onValueChange?: (iso: string) => void
 }
 
-export function DateTimeField({ value, defaultValue = '', name, onValueChange, ...props }: Props) {
+export function DateTimeField({ value, defaultValue = '', name, onValueChange, onPick, ...props }: Props & { onPick?: () => void }) {
   const t = useT()
   const zone = useZone()
   const ref = useRef<HTMLInputElement>(null)
   const [stored, setStored] = useState(defaultValue)
+  const [draft, setDraft] = useState<string>()
   const [invalid, setInvalid] = useState('')
   const iso = value ?? stored
-  const error = invalid ? t('This time is missing or ambiguous. Enter a different time or use UTC.',
+  const wall = wallTime(iso, zone)
+  const error = invalid && !/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d(:\d\d)?$/.test(invalid)
+    ? t('Use YYYY-MM-DD HH:MM:SS.', 'Введите дату и время: ГГГГ-ММ-ДД ЧЧ:ММ:СС.')
+    : invalid ? t('This time is missing or ambiguous. Enter a different time or use UTC.',
     'Такое местное время не существует или встречается дважды. Выберите другое время или UTC.') : ''
   useEffect(() => { ref.current?.setCustomValidity(error) }, [error])
+  function change(text: string) {
+    const next = toInstant(text.replace(' ', 'T'), zone, iso)
+    setInvalid(text && !next ? text : '')
+    setStored(next)
+    onValueChange?.(next)
+  }
   return <>
-    <input {...props} type="datetime-local" step="1" ref={ref} value={invalid || wallTime(iso, zone)}
-      aria-invalid={!!error} onChange={event => {
-        const wall = event.target.value
-        const next = toInstant(wall, zone, iso)
-        setInvalid(wall && !next ? wall : '')
-        setStored(next)
-        onValueChange?.(next)
-      }} />
+    <span className="relative block min-w-0">
+      <input {...props} ref={ref} type="text" autoComplete="off" style={{paddingRight: '2.25rem'}}
+        placeholder="YYYY-MM-DD HH:MM:SS" value={draft ?? (invalid || wall.replace('T', ' '))}
+        aria-invalid={!!error} onBlur={() => setDraft(undefined)} onChange={event => {
+          setDraft(event.target.value)
+          change(event.target.value)
+        }} />
+      <Calendar withTime value={wall} required={props.required} disabled={props.disabled}
+        now={() => wallTime(new Date().toISOString(), zone)} onSelect={next => {
+          change(next)
+          onPick?.()
+        }} />
+    </span>
     {name && <input type="hidden" name={name} value={iso} disabled={props.disabled} />}
-    {error && <span role="alert" className="block text-xs text-destructive">{error}</span>}
+    {error && (draft === undefined || draft.length >= 16) && <span role="alert" className="block text-xs text-destructive">{error}</span>}
   </>
+}
+
+export function DateField({ name, defaultValue, className }: { name: string; defaultValue: string; className: string }) {
+  const t = useT()
+  const ref = useRef<HTMLInputElement>(null)
+  const [day, setDay] = useState(defaultValue)
+  const valid = /^\d{4}-\d\d-\d\d$/.test(day) && wallTime(day, 'utc').slice(0, 10) === day
+  useEffect(() => {
+    ref.current?.setCustomValidity(valid ? '' : t('Use YYYY-MM-DD.', 'Введите дату: ГГГГ-ММ-ДД.'))
+  }, [valid, t])
+  return <span className="relative block min-w-0">
+    <input ref={ref} name={name} required className={className} style={{paddingRight: '2.25rem'}} autoComplete="off"
+      placeholder="YYYY-MM-DD" value={day}
+      aria-invalid={!valid} onChange={e => setDay(e.target.value)} />
+    <Calendar required value={valid ? day : ''} now={() => new Date().toISOString().slice(0, 10)} onSelect={setDay} />
+  </span>
 }

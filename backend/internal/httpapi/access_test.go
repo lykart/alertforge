@@ -106,7 +106,7 @@ func TestAccessPolicies(t *testing.T) {
 			t.Fatal("missing challenge")
 		}
 	}
-	for _, path := range []string{"/healthz", "/readyz", "/metrics", "/api/v2/alerts"} {
+	for _, path := range []string{"/healthz", "/readyz", "/-/healthy", "/-/ready", "/metrics", "/api/v2/alerts"} {
 		check(path, "", 401)
 	}
 	check("/api/v2/alerts", "basic", 204)
@@ -156,7 +156,7 @@ func TestInternalListener(t *testing.T) {
 	}, p, Adapters{})
 	done := make(chan error, 1)
 	public := publicHandler(testStore{}, auth.Policies{API: testSources(t), UI: testSources(t)}, "test")
-	go func() { done <- serveListeners(ctx, "test", h, public, listeners) }()
+	go func() { done <- serveListeners(ctx, "test", h, public, listeners, Adapters{}, nil) }()
 	client := http.Client{Timeout: 2 * time.Second}
 	for i, l := range listeners {
 		for path, want := range map[string]int{"/healthz": 200, "/readyz": 200, "/metrics": 200, "/api/v2/alerts": 204, "/api/v1/alerts": 404, "/ui/alerts": 404} {

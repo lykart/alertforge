@@ -25,7 +25,7 @@ LABEL org.opencontainers.image.title="AlertForge" \
 COPY --from=build /alertforge /alertforge
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build --chown=65532:65532 /rootfs/ /
-COPY configs/container.yaml /alertforge.yaml
+COPY deploy/compose/configs/container.yaml /alertforge.yaml
 USER 65532:65532
 EXPOSE 9093
 ENTRYPOINT ["/alertforge"]

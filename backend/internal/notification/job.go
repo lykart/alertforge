@@ -6,10 +6,20 @@ import (
 	"time"
 )
 
-const MaxAttempts = 6
+const (
+	MaxAttempts       = 6
+	MaxFiringAttempts = MaxAttempts + 2
+)
+
+func (j Job) AttemptLimit() int {
+	if j.Mode == "live" && (j.Action == "open" || j.Action == "update" || j.Action == "repeat" || j.Action == "escalate") {
+		return MaxFiringAttempts
+	}
+	return MaxAttempts
+}
 
 func Backoff(attempt int) time.Duration {
-	return time.Second << min(max(attempt-1, 0), MaxAttempts-2)
+	return time.Second << min(max(attempt-1, 0), MaxAttempts)
 }
 
 type Batch struct {
@@ -18,10 +28,13 @@ type Batch struct {
 	Reset          bool
 	Invalidate     []string
 	Prune          map[string]map[string]bool
+	Retain         map[string]map[string]bool
 	Jobs           []Job
 }
 
 type Job struct {
+	NewSubjects    []string        `json:"-"`
+	Uncertain      bool            `json:"-"`
 	FirstOpen      bool            `json:"firstOpen,omitempty"`
 	UnmutedBy      string          `json:"unmutedBy,omitempty"`
 	RepeatInterval time.Duration   `json:"repeatInterval,omitempty"`
@@ -54,6 +67,14 @@ type Attempt struct {
 	Outcome string    `json:"outcome"`
 }
 
+type IncidentMember struct {
+	OccurrenceID string `json:"occurrenceId"`
+	AlertName    string `json:"alertName"`
+	Instance     string `json:"instance,omitempty"`
+	Summary      string `json:"summary,omitempty"`
+	Description  string `json:"description,omitempty"`
+}
+
 type Subject struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -66,9 +87,22 @@ func (j *Job) Prune(stale map[string]bool, at time.Time) (bool, error) {
 	if j.Action == "resolved" {
 		return false, nil
 	}
+	return j.filter(stale, false, at)
+}
+
+func (j *Job) OmitUnopened(unopened map[string]bool) error {
+	if len(unopened) == 0 || (j.Action != "resolved" && j.Action != "update") {
+		return nil
+	}
+	_, err := j.filter(unopened, true, j.CreatedAt)
+	return err
+}
+
+func (j *Job) filter(stale map[string]bool, resolved bool, at time.Time) (bool, error) {
 	var data struct {
 		Alerts      []json.RawMessage `json:"alerts"`
 		GroupLabels json.RawMessage   `json:"groupLabels"`
+		RouteLabels json.RawMessage   `json:"routeLabels,omitempty"`
 	}
 	if err := json.Unmarshal(j.Payload, &data); err != nil {
 		return false, err
@@ -76,21 +110,23 @@ func (j *Job) Prune(stale map[string]bool, at time.Time) (bool, error) {
 	if len(data.Alerts) != len(j.Subjects) {
 		return false, errors.New("inconsistent notification payload")
 	}
-	n, firing := 0, 0
+	kept := make([]Subject, 0, len(j.Subjects))
+	firing := 0
 	for i, sub := range j.Subjects {
 		var a struct{ EndsAt time.Time }
 		if err := json.Unmarshal(data.Alerts[i], &a); err != nil {
 			return false, err
 		}
+		if stale[sub.ID] && resolved == !a.EndsAt.IsZero() {
+			continue
+		}
 		if a.EndsAt.IsZero() {
-			if stale[sub.ID] {
-				continue
-			}
 			firing++
 		}
-		j.Subjects[n], data.Alerts[n] = sub, data.Alerts[i]
-		n++
+		data.Alerts[len(kept)] = data.Alerts[i]
+		kept = append(kept, sub)
 	}
+	n := len(kept)
 	if n == len(j.Subjects) {
 		return false, nil
 	}
@@ -109,7 +145,7 @@ func (j *Job) Prune(stale map[string]bool, at time.Time) (bool, error) {
 		j.History = append(j.History, Attempt{Number: j.Attempts, At: at, Outcome: "superseded"})
 		j.Status, j.DueAt = "retry", at
 	}
-	j.Subjects, data.Alerts = j.Subjects[:n], data.Alerts[:n]
+	j.Subjects, data.Alerts = kept, data.Alerts[:n]
 	payload, err := json.Marshal(data)
 	j.Payload = payload
 	return true, err

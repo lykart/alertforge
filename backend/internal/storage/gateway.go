@@ -18,7 +18,7 @@ type Publication struct {
 
 func (s *Store) GatewaySnapshot(ctx context.Context, at time.Time) (Publication, error) {
 	var out Publication
-	if s.planner == nil {
+	if s.currentPlanner() == nil {
 		return out, errors.New("gateway requires notification planning")
 	}
 	err := transaction(ctx, s.state, func(q *db.Queries) error {

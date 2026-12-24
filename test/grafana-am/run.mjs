@@ -51,11 +51,13 @@ async function ready(base, path) {
 try {
   writeFileSync(join(root, 'routes.yaml'), `apiVersion: alertforge.io/v1alpha1
 kind: RoutingPolicy
-routes:
-  - name: synthetic
-    target: alert
-    match: 'true'
+alertmanager_route:
+  receiver: fallback
+  group_by: [job]
+  routes:
+  - matchers: ['job="exercise"']
     receiver: sink
+    labels: {channel: '{{ .GroupLabels.alertname | toLower }}'}
     group_by: [alertname]
     group_wait: 0s
     group_interval: 1s
@@ -143,13 +145,18 @@ datasources:
     await check('group', async () => {
       const groups = await api(prefix + '/alerts/groups');
       assert.ok(groups.some(g => g.receiver.name === 'sink' && g.alerts.some(matches)));
+      if (prefix === proxy) {
+        assert.equal(groups.find(g => g.receiver.name === 'sink').routeLabels.channel, labels.alertname.toLowerCase());
+      }
     });
     await check('status', async () => {
       const status = await api(prefix + '/status');
       if (prefix === proxy) {
         assert.ok(status.config.original.includes('sink'));
       } else {
-        assert.ok(status.config.route.receiver);
+        assert.equal(status.config.route.receiver, 'fallback');
+        assert.equal(status.config.route.routes[0].receiver, 'sink');
+        assert.deepEqual(status.config.route.routes[0].group_by, ['alertname']);
         assert.ok(status.config.receivers.some(r => r.name === 'sink'));
       }
     });

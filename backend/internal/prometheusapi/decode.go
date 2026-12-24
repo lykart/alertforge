@@ -29,42 +29,21 @@ var errFuture = errors.New("start time must not be in the future")
 
 // Decode validates a complete POST /api/v2/alerts batch before storage.
 func Decode(data []byte, sourceID string, observedAt time.Time) ([]storage.Input, error) {
-	return decode(data, sourceID, observedAt, false)
-}
-
-// DecodeAlertmanager may return valid observations alongside per-alert validation errors.
-// Structural errors always discard the entire request.
-func DecodeAlertmanager(data []byte, sourceID string, observedAt time.Time) ([]storage.Input, error) {
-	return decode(data, sourceID, observedAt, true)
-}
-
-func decode(data []byte, sourceID string, observedAt time.Time, compatible bool) ([]storage.Input, error) {
-	if sourceID == "" || !utf8.ValidString(sourceID) || strings.ContainsRune(sourceID, 0) {
-		return nil, errors.New("invalid source ID")
-	}
 	observedAt = observedAt.UTC()
-	if !fitsUnixNano(observedAt) {
-		return nil, errors.New("invalid observation time")
-	}
-	if !utf8.Valid(data) || !validSurrogates(data) {
-		return nil, errors.New("invalid Unicode")
+	if err := validateInput(data, sourceID, observedAt); err != nil {
+		return nil, err
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	if err := expect(d, '['); err != nil {
 		return nil, err
 	}
 	var batch []storage.Input
-	var rejected []error
 	for i := 0; d.More(); i++ {
 		if i == maxAlerts {
 			return nil, ErrTooLarge
 		}
-		in, err := readAlert(d, sourceID, observedAt, compatible)
+		in, err := readAlert(d, sourceID, observedAt)
 		if err != nil {
-			if compatible && (err == errLabels || err == errPeriod || err == errFuture) {
-				rejected = append(rejected, err)
-				continue
-			}
 			return nil, fmt.Errorf("alert %d: %w", i, err)
 		}
 		batch = append(batch, in)
@@ -72,18 +51,26 @@ func decode(data []byte, sourceID string, observedAt time.Time, compatible bool)
 	if err := expect(d, ']'); err != nil {
 		return nil, err
 	}
-	if _, err := d.Token(); err != io.EOF || !compatible && len(batch) == 0 {
+	if _, err := d.Token(); err != io.EOF || len(batch) == 0 {
 		return nil, errors.New("expected a single nonempty array")
-	}
-	if len(rejected) > 0 {
-		return batch, &ValidationError{errors.Join(rejected...)}
 	}
 	return batch, nil
 }
 
-type ValidationError struct{ error }
+func validateInput(data []byte, sourceID string, observedAt time.Time) error {
+	if sourceID == "" || !utf8.ValidString(sourceID) || strings.ContainsRune(sourceID, 0) {
+		return errors.New("invalid source ID")
+	}
+	if !fitsUnixNano(observedAt) {
+		return errors.New("invalid observation time")
+	}
+	if !utf8.Valid(data) || !validSurrogates(data) {
+		return errors.New("invalid Unicode")
+	}
+	return nil
+}
 
-func readAlert(d *json.Decoder, sourceID string, now time.Time, compatible bool) (storage.Input, error) {
+func readAlert(d *json.Decoder, sourceID string, now time.Time) (storage.Input, error) {
 	in := storage.Input{SourceID: sourceID}
 	o := &in.Observation
 	o.ObservedAt = now
@@ -122,13 +109,6 @@ func readAlert(d *json.Decoder, sourceID string, now time.Time, compatible bool)
 	}
 	if err := expect(d, '}'); err != nil {
 		return storage.Input{}, err
-	}
-	if compatible {
-		for key, value := range in.Labels {
-			if value == "" {
-				delete(in.Labels, key)
-			}
-		}
 	}
 	if len(in.Labels) == 0 {
 		return storage.Input{}, errLabels

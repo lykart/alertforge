@@ -2,97 +2,67 @@
 
 ## Unreleased
 
-- Replicate current alert and incident heads between Gossip peers over TCP.
-- Pass accepted generator links to notification templates and add a tested
-  Telegram template example.
+The first public release targets **v0.1.0**. The earlier passive history
+build with the same version was an unpublished development milestone.
 
-- Add opt-in encrypted Gossip HA with per-node SQLite, replicated silence
-  heads and delivery receipts, peer status and metrics.
+### Alertmanager compatibility
 
-- Support Alertmanager v2 groups, status, audited silences and optional
-  best-effort ingestion. Provision the built-in Grafana Alertmanager source.
+- Accept alerts from Prometheus and VMAlert. Enable
+  `server.alertmanager_ingest` for Alertmanager v0.35.1 response codes,
+  partial batch acceptance and overlapping alert periods.
+- Expose API v2 alerts, groups, receivers, status and silences for Grafana
+  and amtool. Report inhibition sources and route-specific mute intervals.
+- [Import Alertmanager configurations](docs/guides/import.md) into separate
+  shadow and live environments. Preserve route trees, grouping, calendars,
+  templates and receiver settings. Live silences and history are not imported.
+- Support HTTPS, client certificates, route prefixes, API v2 CORS,
+  health and readiness probes, `SIGHUP` and opt-in `POST /-/reload`.
+- Reconcile existing Alertmanager data through [Companion](docs/guides/companion.md)
+  or forward selected alerts and incidents through [Gateway](docs/guides/gateway.md).
 
-- Add authenticated Alertmanager v2 reads for active alerts and receivers,
-  with label matchers, suppression filters and active generator links.
+### Routing and delivery
 
-- Ship a local Helm chart and expand OpenAPI to cover direct ingestion,
-  probes and metrics. Add upgrade, rollback, client compatibility, webhook
-  failover, database outage and package checks.
+- Compare routing plans and correlation groups against the active policy
+  using the same recorded inputs for both versions.
+- Evaluate CEL rules, correlate alerts into incidents and simulate routing
+  against recorded history. Inspect grouping, inhibition, silences, repeat
+  windows and escalation decisions before enabling delivery.
+- Send through all 18 Alertmanager v0.35.1 integration types, including
+  send-only Telegram. Delivery is disabled by default.
+- Include member counts, alert descriptions, elapsed time and direct
+  [incident links](examples/notifications/README.md#incidents) in Telegram templates.
+- Persist notification jobs and timers across restarts. Pace receivers
+  independently and retry live firing jobs up to eight times. Omit
+  resolutions for known undelivered openings. See [delivery limits and
+  recovery](docs/reference/notifications.md#capacity-and-recovery).
 
-- Coordinate PostgreSQL background workers across replicas. Expose
-  `alertforge_worker_leader` and reject read-only PostgreSQL State at readiness.
+### History and operations
 
-- Add optional OIDC sign-in, scoped roles and a transactional audit log
-  for silence mutations. Schema 8 backfills existing revisions.
-- Add verified offline transfer between SQLite and PostgreSQL.
+- Inspect active correlation rules and routes, follow groups to open
+  incidents, and share direct incident links. Incidents and Notifications
+  display the configured native delivery mode.
+- Track alert periods, renewals, resolutions and expiry. Configure retention,
+  annotation redaction and sampling. Record deduplicated events, source
+  heartbeats and daily summaries.
+- Explore timelines, replay changes and compare rule sets in the embedded
+  English and Russian console. Use the CLI or native HTTP API for automation.
+- Run SQLite, PostgreSQL 17+ or SQLite with asynchronous PostgreSQL history.
+  Transfer data offline between database engines.
+- Choose [PostgreSQL worker election](docs/guides/ha.md) or [encrypted Gossip](docs/guides/gossip.md)
+  with autonomous SQLite replicas. Gossip replicates current alert and
+  incident state, silences and delivery receipts. Monitor clock skew and
+  deferred updates with `alertforge_gossip_clock_skew_total`.
+- Include a [Helm chart](docs/guides/helm.md), [Grafana provisioning](docs/guides/grafana.md),
+  OpenAPI contract, example rules and notification templates in binary archives.
 
-- Use consistent dropdown menus and show timestamps in browser time or
-  UTC. Keep the same instants when switching the display or editing forms.
+### Access and upgrades
 
-- Switch between English and Russian in the web console without losing
-  drafts or filters. Remember the selection in the browser.
-
-- Add weighted events, atomic deduplication, source heartbeats and UTC
-  daily summaries with bounded distinct counts. Requires schema 7.
-
-- Publish selected direct alerts and synthetic incidents through the optional
-  Alertmanager Gateway, with durable identities, lease renewal, suppression
-  checks, explicit closures and counters in Notifications.
-
-- Add optional Alertmanager Companion ingestion, API v2 reconciliation,
-  passive suppression visibility, inferred-end evidence and Sources status.
-  Requires schema 6.
-
-- Add audited silences, separate write access, inhibition, maintenance
-  and repeat windows, and suppression reasons in the console. Requires
-  storage schema 5.
-
-- Enable native opt-in delivery through all 18 Alertmanager v0.35.1
-  integration types, with independent jobs, per-receiver pacing, template
-  support and integration names in Notifications. Telegram is send-only.
-
-- Add an opt-in transactional notification outbox, restart-safe timers,
-  leased retries and a Notifications view. Schema 4 is required. Test
-  delivery uses a local sink; shadow decisions never dispatch.
-
-- Simulate alert and incident routing from recorded evidence in the CLI,
-  API and Routing view. Explain bypass, suppression, grouping, repeat and
-  escalation decisions without contacting receivers.
-
-- Track shadow incidents with durable deadlines, member evidence, severity
-  and flapping. Add read APIs and an Incidents view. Storage schema 3
-  requires explicit migration for PostgreSQL and hybrid installations.
-
-- Group recent firing occurrences by versioned CEL policies with source
-  isolation, rolling windows and aggregates in the CLI, API and web console.
-
-- Add a temporary Rules workspace with YAML highlighting, CEL validation,
-  route previews and a side-by-side comparison linked from Replay.
-
-- Check typed CEL rule sets and fixtures offline, compare two versions on a
-  read-only replay, and assess Alertmanager v0.35.1 route imports.
-
-- Add a server-backed operational overview, keyboard search, severity and
-  duration indicators, and compact responsive views in both themes.
-
-- Replay historical transitions with baseline snapshots, coverage warnings
-  and step controls via the CLI, read API and embedded console.
-
-- Embed the history UI, add a separate `auth.ui` policy and expose system
-  health and retention settings through the read API.
-
-## Passive Alert History — local 0.1.0 milestone (unpublished)
-
-- Accept direct Prometheus Alerts API v2 batches from Prometheus and VMAlert.
-- Track occurrences, renewals, explicit resolutions, expiry and supersession.
-- Read filtered history, timelines and observed sources through the v1 API.
-- Use SQLite, PostgreSQL 17+, or SQLite with asynchronous PostgreSQL history.
-- Set independent Basic, Bearer or anonymous policies and split HTTP listeners.
-- Configure retention, annotation redaction and sampling. Monitor the history
-  queue, export lag, data loss and database allocation.
-
-This is a single-instance, passive release. It does not send notifications,
-serve a web UI, consume grouped Alertmanager webhooks or implement routing.
-Keep existing notification destinations. The YAML schema is `v1alpha1`.
-PostgreSQL requires explicit migration to storage schema 2. See
-[installation and upgrades](docs/install.md).
+- Configure browser and service access independently. Use OIDC, scoped
+  roles, Basic, bearer tokens or explicit anonymous access where supported.
+  Audit silence changes separately from alert history.
+- Basic users require bcrypt cost **10–14**. Regenerate weaker hashes before
+  upgrading. Update `golang.org/x/net` to v0.64.0 for GO-2026-7051 and
+  check Go and npm advisories in CI.
+- Storage requires **schema 8**. SQLite migrates on startup. PostgreSQL and
+  hybrid installations require explicit migration. Follow the [upgrade and
+  rollback instructions](docs/guides/install.md#storage-upgrades-and-rollback).

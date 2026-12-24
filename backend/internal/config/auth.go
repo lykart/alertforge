@@ -12,6 +12,7 @@ type Auth struct {
 	API      *Policy `yaml:"api"`
 	Silences *Policy `yaml:"silences"`
 	Audit    *Policy `yaml:"audit"`
+	Reload   *Policy `yaml:"reload"`
 	UI       *Policy `yaml:"ui"`
 	Metrics  *Policy `yaml:"metrics"`
 	Probes   *Policy `yaml:"probes"`
@@ -35,6 +36,7 @@ func (a *Auth) validate() error {
 		{"auth.api", a.API},
 		{"auth.silences", a.Silences},
 		{"auth.audit", a.Audit},
+		{"auth.reload", a.Reload},
 		{"auth.ui", a.UI},
 		{"auth.metrics", a.Metrics},
 		{"auth.probes", a.Probes},

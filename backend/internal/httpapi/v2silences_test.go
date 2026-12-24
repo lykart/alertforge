@@ -46,6 +46,9 @@ func TestV2SilenceLifecycle(t *testing.T) {
 	registerSilences(h, store, p)
 	east := "Bearer east" + strings.Repeat("x", 32)
 	west := "Bearer west" + strings.Repeat("x", 32)
+	over := strings.Replace(v2SilenceBody, `"matchers":[`, `"matchers":[`+
+		strings.Repeat(`{"name":"service","value":"demo","isRegex":true},`, 32), 1)
+	v2SilenceRequest(t, h, "POST", "silences", over, 413, "Authorization", east)
 	post := func(body string) string {
 		t.Helper()
 		raw := v2SilenceRequest(t, h, "POST", "silences", body, 200, "Authorization", east)
@@ -116,9 +119,14 @@ func TestV2SilenceFilters(t *testing.T) {
 	active := strings.NewReplacer("2099-01-01", "2020-01-01", "demo", "other").Replace(v2SilenceBody)
 	v2SilenceRequest(t, h, "POST", "silences", active, 200)
 	for query, want := range map[string]string{
-		"":              "active,pending",
-		"active=false":  "pending",
-		"pending=false": "active",
+		"":                        "active,pending",
+		"active=false":            "pending",
+		"pending=false":           "active",
+		"pending=nope":            "active",
+		"active=false&active=YES": "active,pending",
+		"pending=true&pending=0":  "active",
+		"active=":                 "active,pending",
+		"filter=%zz":              "active,pending",
 		"pending=false&active=false&expired=false":                                                      "",
 		"filter=" + url.QueryEscape(`service="demo"`) + "&filter=" + url.QueryEscape(`region!~"dev.*"`): "pending",
 		"filter=" + url.QueryEscape(`service=~"demo"`):                                                  "",
@@ -137,8 +145,11 @@ func TestV2SilenceFilters(t *testing.T) {
 			t.Fatalf("%s: %s", query, raw)
 		}
 	}
-	for _, query := range []string{"active=nope", "expired=nope", "filter=broken", "filter=%zz"} {
-		v2SilenceRequest(t, h, "GET", "silences?"+query, "", 400)
+	for _, raw := range []string{"broken", ""} {
+		got := v2SilenceRequest(t, h, "GET", "silences?filter="+raw, "", 400)
+		if got != `"bad matcher format: `+raw+`"` {
+			t.Fatal(got)
+		}
 	}
 }
 
@@ -162,8 +173,22 @@ func TestV2SilenceAccess(t *testing.T) {
 	for _, media := range []string{"", "text/plain", "application/x-www-form-urlencoded"} {
 		v2SilenceRequest(t, h, "POST", "silences", v2SilenceBody, 415, "Content-Type", media)
 	}
-	for _, body := range []string{"null", "{}", v2SilenceBody + "{}", strings.Replace(v2SilenceBody, `"isRegex":false`, `"other":false`, 1), strings.Replace(v2SilenceBody, "createdBy", "actor", 1), strings.Replace(v2SilenceBody, "dev.*", "[", 1)} {
+	for _, body := range []string{v2SilenceBody + "{}", strings.Replace(v2SilenceBody, "dev.*", "[", 1)} {
 		v2SilenceRequest(t, h, "POST", "silences", body, 400)
+	}
+	for body, field := range map[string]string{
+		"": "silence", "null": "comment", "{}": "comment",
+		strings.Replace(v2SilenceBody, `"isRegex":false`, `"other":false`, 1): "matchers.0.isRegex",
+		strings.Replace(v2SilenceBody, "createdBy", "actor", 1):               "createdBy",
+	} {
+		raw := v2SilenceRequest(t, h, "POST", "silences", body, 422)
+		var result struct {
+			Code    int
+			Message string
+		}
+		if json.Unmarshal([]byte(raw), &result) != nil || result.Code != 602 || result.Message != field+" in body is required" {
+			t.Fatal(raw)
+		}
 	}
 	v2SilenceRequest(t, h, "POST", "silences", v2SilenceBody, 200, "Origin", "http://example.com", "Sec-Fetch-Site", "same-origin")
 	for _, policy := range []*auth.Policy{nil, p.API} {

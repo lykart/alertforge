@@ -1,0 +1,96 @@
+{
+  "system": "Darwin",
+  "arch": "arm64",
+  "batch": 1000,
+  "route": [
+    "receiver: synthetic",
+    "group_by: [alertname, cluster]",
+    "group_wait: 2s",
+    "group_interval: 5s",
+    "repeat_interval: 1h"
+  ],
+  "versions": {
+    "am": "alertmanager, version 0.35.1 (branch: HEAD, revision: cc2a702d3833dcdb115465827b2820cdef8a0a38)",
+    "af": "alertforge cfa233d"
+  },
+  "runs": [
+    {
+      "profile": "af",
+      "size": 10000,
+      "errors": [],
+      "fast": true,
+      "startsAt": "2026-12-24T02:49:57.167+00:00",
+      "firing": {
+        "endsAt": "2026-12-24T03:49:58.167+00:00",
+        "http": {
+          "204": 10
+        },
+        "webhooks": 10,
+        "unique": 10000,
+        "duplicates": 0,
+        "invalid": 0,
+        "groups": 10,
+        "post_s": 0.7519834579434246,
+        "max_batch_s": 0.11021325015462935,
+        "first_s": 3.0476049999706447,
+        "last_s": 3.1481973330955952,
+        "missing": 0
+      },
+      "resolved": {
+        "endsAt": "2026-12-24T02:50:01.327+00:00",
+        "http": {
+          "204": 10
+        },
+        "webhooks": 10,
+        "unique": 10000,
+        "duplicates": 0,
+        "invalid": 0,
+        "groups": 10,
+        "post_s": 1.0235151248052716,
+        "max_batch_s": 0.13361404091119766,
+        "first_s": 5.854258665814996,
+        "last_s": 5.955430874833837,
+        "missing": 0
+      }
+    },
+    {
+      "profile": "af",
+      "size": 50000,
+      "errors": [],
+      "fast": true,
+      "startsAt": "2026-12-24T02:50:06.855+00:00",
+      "firing": {
+        "endsAt": "2026-12-24T03:50:07.855+00:00",
+        "http": {
+          "204": 50
+        },
+        "webhooks": 50,
+        "unique": 50000,
+        "duplicates": 0,
+        "invalid": 0,
+        "groups": 50,
+        "post_s": 12.229038292076439,
+        "max_batch_s": 0.6355756251141429,
+        "first_s": 2.859941208967939,
+        "last_s": 14.22840499994345,
+        "missing": 0
+      },
+      "resolved": {
+        "endsAt": "2026-12-24T02:50:22.133+00:00",
+        "http": {
+          "204": 50
+        },
+        "webhooks": 50,
+        "unique": 50000,
+        "duplicates": 0,
+        "invalid": 0,
+        "groups": 50,
+        "post_s": 17.222936583915725,
+        "max_batch_s": 0.5732106249779463,
+        "first_s": 3.2877460420131683,
+        "last_s": 17.641183166997507,
+        "missing": 0
+      }
+    }
+  ]
+}

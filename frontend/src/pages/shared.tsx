@@ -1,6 +1,7 @@
 import { AlertTriangle, Bug, ChevronLeft, ChevronRight, CircleHelp, Info, OctagonAlert, RefreshCw } from 'lucide-react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { errorText, type Alert, type History } from '../api'
+import type { components } from '../generated/schema'
 import { useLanguage, useT } from '../i18n'
 import { offset, useZone, wallTime } from '../time'
 
@@ -13,16 +14,42 @@ type RequestState = {
   error: Error | null
 }
 
-export function Heading({ title, description, request }: {
+type Mode = components['schemas']['NotificationMode']
+
+function DeliveryBadge({ mode }: { mode: Mode }) {
+  const t = useT()
+  const labels = {
+    disabled: t('Off', 'Отключена'),
+    shadow: t('Shadow', 'Теневой режим'),
+    test: t('Test', 'Тестовый режим'),
+    live: t('Live', 'Рабочий режим'),
+  }
+  const colors = {
+    disabled: 'bg-muted text-muted-foreground',
+    shadow: 'bg-blue-500/10 text-blue-700 dark:text-blue-300',
+    test: 'bg-amber-500/10 text-amber-800 dark:text-amber-300',
+    live: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+  }
+  return <span className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium ${colors[mode]}`}>
+    <span className="size-1.5 rounded-full bg-current" />
+    {t('Native delivery', 'Встроенная доставка')}: {labels[mode]}
+  </span>
+}
+
+export function Heading({ title, description, request, notificationMode }: {
   title: string
   description: string
   request: RequestState
+  notificationMode?: Mode
 }) {
   const refresh = useT()('Refresh', 'Обновить')
   return (
     <header className="flex items-center justify-between gap-3">
       <div className="min-w-0">
-        <h1 className="text-xl font-semibold tracking-tight wrap-anywhere">{title}</h1>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h1 className="text-xl font-semibold tracking-tight wrap-anywhere">{title}</h1>
+          {notificationMode && <DeliveryBadge mode={notificationMode} />}
+        </div>
         <p className="text-[13px] leading-5 text-muted-foreground">{description}</p>
       </div>
       <button className={button} aria-label={refresh} disabled={request.isFetching} onClick={() => request.refetch()}>

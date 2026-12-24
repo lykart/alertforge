@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { ChevronDown } from 'lucide-react'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { api, unwrap } from '../api'
 import type { components } from '../generated/schema'
 import { useLanguage, useT } from '../i18n'
-import { useZoneLabel } from '../time'
+import { DateField, useZoneLabel } from '../time'
 import { button, Feedback, Heading, HistoryNotice, panel, Timestamp } from './shared'
 
 type Report = components['schemas']['EventReport']
@@ -44,8 +44,8 @@ function Filters({ filters }: { filters: Record<string, string> }) {
       <div className="grid items-end gap-2 text-xs font-medium @sm:grid-cols-2 @4xl:grid-cols-[1fr_1fr_10rem_10rem_auto]">
         <label>{t('Source', 'Источник')}<input className={field} name="source" placeholder={t('All sources', 'Все источники')} defaultValue={filters.source} /></label>
         <label>{t('Type', 'Тип')}<input className={field} name="type" placeholder={t('All types', 'Все типы')} defaultValue={filters.type} /></label>
-        <label>{t('From (UTC)', 'С (UTC)')}<input className={field} name="from" type="date" required defaultValue={filters.from} /></label>
-        <label>{t('Before (UTC)', 'До (UTC)')}<input className={field} name="to" type="date" required defaultValue={filters.to} /></label>
+        <label>{t('From (UTC)', 'С (UTC)')}<DateField className={field} name="from" defaultValue={filters.from} /></label>
+        <label>{t('Before (UTC)', 'До (UTC)')}<DateField className={field} name="to" defaultValue={filters.to} /></label>
         <div className="flex gap-2 @sm:col-span-2 @4xl:col-span-1">
           <button type="submit" className="min-h-9 rounded-md bg-primary px-3 text-sm text-primary-foreground hover:opacity-90">{t('Apply filters', 'Применить')}</button>
           <button type="reset" className={button}>{t('Reset', 'Сбросить')}</button>
@@ -185,6 +185,7 @@ export default function Events() {
   const zoneLabel = useZoneLabel()
   const title = t('Events', 'События')
   const [params] = useSearchParams()
+  const { key: locationKey } = useLocation()
   const [today] = useState(Date.now)
   const date = (offset: number) => new Date(today + offset * day).toISOString().slice(0, 10)
   const filters = {
@@ -207,7 +208,7 @@ export default function Events() {
   return (
     <div className="space-y-3">
       <Heading title={title} description={t('Source traffic and discrete events over up to 90 UTC days.', 'Активность источников и отдельные события за период до 90 дней по UTC.')} request={request} />
-      <Filters key={params.toString()} filters={filters} />
+      <Filters key={locationKey} filters={filters} />
       {(!report || (request.error && !request.isFetchNextPageError)) && <Feedback request={request} />}
       {report && <>
         <HistoryNotice history={report.history} />

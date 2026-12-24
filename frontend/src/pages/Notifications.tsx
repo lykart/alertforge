@@ -172,12 +172,12 @@ export default function Notifications() {
         error: request.error ?? gateway.error,
         refetch: () => Promise.all([request.refetch(), gateway.refetch()]),
       }}
-        description={t('Live jobs contact configured receivers. Test jobs go to a local sink. Shadow jobs are never sent.',
-          'В рабочем режиме уведомления отправляются настроенным получателям, в тестовом — только локально. В теневом режиме отправки нет.')} />
+        notificationMode={request.data?.pages[0]?.notificationMode}
+        description={t('Notification history, recipients and delivery attempts.', 'История уведомлений, получатели и попытки доставки.')} />
       {gateway.data?.enabled && <section aria-label={gatewayTitle} className={`${panel} space-y-2 p-3 text-xs`}>
         <h2 className="text-sm font-semibold">{gatewayTitle}</h2>
-        <p className="text-muted-foreground">{t('Publishes alert state independently of native delivery. Counts since startup include renewals.',
-          'Шлюз передаёт состояние алертов независимо от встроенной доставки. Счётчики с момента запуска учитывают продления.')}</p>
+        <p className="text-muted-foreground">{t('Forwards alerts or incidents independently of native delivery. Counts since startup include renewals.',
+          'Шлюз передаёт алерты или инциденты независимо от встроенной доставки. Счётчики с момента запуска учитывают продления.')}</p>
         <div className="flex flex-wrap gap-x-5 gap-y-1 tabular-nums">
           <span>{t('Cycles:', 'Циклов:')} {gateway.data.ticks}</span>
           <span>{t('Firing:', 'Активных:')} {gateway.data.firing}</span>

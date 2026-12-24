@@ -19,7 +19,8 @@ const (
 var ErrPermanent = errors.New("permanent notification failure")
 
 type RetryAfterError struct {
-	Delay time.Duration
+	Delay     time.Duration
+	Uncertain bool
 }
 
 func (RetryAfterError) Error() string { return "notification retry requested" }
@@ -206,11 +207,13 @@ func (d *dispatcher) admit(ctx context.Context, now func() time.Time, c *claim) 
 	if timeout <= 0 || ctx.Err() != nil {
 		return 0, false
 	}
-	if c.key != "" && d.gossip.delivered(c.key, c.opposite, j, c.start) {
-		return 0, true
-	}
-	if interval := d.delay(j.Receiver); interval > 0 {
+	delivered := c.key != "" && d.gossip.delivered(c.key, c.opposite, j, c.start)
+	// A receipt arriving during the stagger consumed a slot on the sending peer.
+	if interval := d.delay(j.Receiver); interval > 0 && (!delivered || c.stagger > 0) {
 		d.next[j.Receiver] = at.Add(interval)
+	}
+	if delivered {
+		return 0, true
 	}
 	return timeout, true
 }
@@ -218,7 +221,7 @@ func (d *dispatcher) admit(ctx context.Context, now func() time.Time, c *claim) 
 func (d *dispatcher) deliver(ctx context.Context, q Queue, sender Sender, now func() time.Time, c *claim) bool {
 	j := c.job
 	outcome := "failed"
-	if j.Mode != d.mode || sender == nil || j.Attempts > MaxAttempts {
+	if j.Mode != d.mode || sender == nil || j.Attempts > j.AttemptLimit() {
 		close(c.admitted)
 	} else if timeout, ok := d.admit(ctx, now, c); !ok {
 		return false
@@ -234,12 +237,17 @@ func (d *dispatcher) deliver(ctx context.Context, q Queue, sender Sender, now fu
 			if c.key != "" {
 				d.gossip.record(c.key, j, now())
 			}
-		case !errors.Is(err, ErrPermanent) && j.Attempts < MaxAttempts:
-			outcome = "retry"
+		case !errors.Is(err, ErrPermanent):
+			if j.Attempts < j.AttemptLimit() {
+				outcome = "retry"
+			}
+			j.Uncertain = true
 			if retry, ok := errors.AsType[*RetryAfterError](err); ok && retry != nil {
 				j.RetryAfter = max(0, retry.Delay)
+				j.Uncertain = retry.Uncertain
 			} else if retry, ok := errors.AsType[RetryAfterError](err); ok {
 				j.RetryAfter = max(0, retry.Delay)
+				j.Uncertain = retry.Uncertain
 			}
 		}
 	}
