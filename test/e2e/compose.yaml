@@ -1,0 +1,89 @@
+services:
+  history:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  hybrid:
+    image: ${ALERTFORGE_IMAGE:-alertforge:e2e}
+    pull_policy: never
+    volumes:
+      - ./hybrid.yaml:/alertforge.yaml:ro
+      - ./routes.yaml:/routes.yaml:ro
+      - ../../examples/integrations/local.yaml:/receivers.yaml:ro
+      - ./history.dsn:/history.dsn:ro
+      - hybrid-state:/data
+
+  pressure:
+    image: ${ALERTFORGE_IMAGE:-alertforge:e2e}
+    pull_policy: never
+    volumes:
+      - ./hybrid.yaml:/alertforge.yaml:ro
+      - ./routes.yaml:/routes.yaml:ro
+      - ../../examples/integrations/local.yaml:/receivers.yaml:ro
+      - ./history.dsn:/history.dsn:ro
+    tmpfs:
+      - /data:size=12m,uid=65532,gid=65532,mode=0700
+
+  alertforge:
+    image: ${ALERTFORGE_IMAGE:-alertforge:e2e}
+    pull_policy: never
+    volumes:
+      - ./alertforge.yaml:/alertforge.yaml:ro
+      - state:/data
+    secrets: [prometheus, vmalert, reader]
+
+  receiver:
+    image: python:3.13-alpine
+    command: python /probe.py serve
+    volumes:
+      - ./probe.py:/probe.py:ro
+    secrets: [reader]
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/prometheus.yaml
+      - --storage.tsdb.path=/prometheus
+      - --rules.alert.resend-delay=3s
+    volumes:
+      - ./prometheus.yaml:/prometheus.yaml:ro
+      - ./rules.yaml:/rules.yaml:ro
+    secrets: [prometheus]
+
+  victoria-metrics:
+    image: victoriametrics/victoria-metrics:v1.159.0
+
+  vmalert:
+    image: victoriametrics/vmalert:v1.159.0
+    command:
+      - -rule=/rules.yaml
+      - -disableAlertgroupLabel
+      - -datasource.url=http://victoria-metrics:8428
+      - -notifier.url=http://alertforge:9093,http://receiver:8080/vmalert
+      - -notifier.bearerTokenFile=/run/secrets/vmalert,
+      - -rule.resendDelay=3s
+    volumes:
+      - ./rules.yaml:/rules.yaml:ro
+    secrets: [vmalert]
+
+networks:
+  default:
+    internal: true
+
+volumes:
+  state:
+  hybrid-state:
+
+secrets:
+  prometheus:
+    file: ${TOKEN_DIR:?}/prometheus
+  vmalert:
+    file: ${TOKEN_DIR:?}/vmalert
+  reader:
+    file: ${TOKEN_DIR:?}/reader

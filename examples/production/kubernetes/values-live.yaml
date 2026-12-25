@@ -1,0 +1,8 @@
+# Real delivery. Mount routes.yaml, receivers.yaml and receiver credentials in the Secret.
+existingSecret: af-runtime-v1
+config:
+  notifications:
+    mode: live
+    policy_file: /run/secrets/routes.yaml
+    receivers_file: /run/secrets/receivers.yaml
+    external_url: https://alerts.example.test

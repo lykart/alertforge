@@ -1,0 +1,9 @@
+# One writer; Recreate and a retained ReadWriteOnce volume.
+replicaCount: 1
+config:
+  storage:
+    state: {driver: sqlite, path: /data/alertforge.db}
+persistence:
+  size: 2Gi
+  storageClassName: ""
+  existingClaim: ""

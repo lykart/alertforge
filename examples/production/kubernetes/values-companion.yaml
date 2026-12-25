@@ -1,0 +1,8 @@
+# Observe an existing Alertmanager. Polling does not require the webhook.
+existingSecret: af-runtime-v1
+config:
+  companion:
+    url: https://alertmanager.example.test
+    token_file: /run/secrets/companion-token
+    source_id: am-default
+    interval: 30s

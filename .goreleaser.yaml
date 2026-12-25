@@ -1,0 +1,81 @@
+version: 2
+project_name: alertforge
+release:
+  disable: true
+before:
+  hooks:
+    - task frontend:build
+    - python3 scripts/archive_docs.py
+builds:
+  - dir: backend
+    main: ./cmd/alertforge
+    binary: alertforge
+    flags: [-trimpath]
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: darwin
+        goarch: amd64
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+archives:
+  - formats: [tar.gz]
+    files:
+      - LICENSE
+      - README.md
+      - alertforge.yaml
+      - examples/alertforge.full.yaml
+      - examples/postgres.yaml
+      - examples/hybrid.yaml
+      - CHANGELOG.md
+      - CONTRIBUTING.md
+      - docs/openapi.yaml
+      - src: bin/archive-docs/*.md
+        dst: docs
+        strip_parent: true
+      - src: bin/archive-docs/guides/*.md
+        dst: docs/guides
+        strip_parent: true
+      - src: bin/archive-docs/reference/*.md
+        dst: docs/reference
+        strip_parent: true
+      - src: bin/archive-docs/benchmarks/*.md
+        dst: docs/benchmarks
+        strip_parent: true
+      - docs/images/*.png
+      - deploy/helm/alertforge/*.yaml
+      - deploy/helm/alertforge/values.schema.json
+      - deploy/helm/alertforge/README.md
+      - deploy/helm/alertforge/templates/*
+      - deploy/monitoring/scrape.yaml
+      - deploy/monitoring/grafana/dashboards/*.json
+      - deploy/monitoring/grafana/provisioning/*/*.yaml
+      - src: bin/archive-docs/adr/*.md
+        dst: docs/adr
+        strip_parent: true
+      - examples/rules/*.yaml
+      - frontend/src/routing-example.yaml
+      - examples/integrations/local.yaml
+      - examples/migration/README.md
+      - examples/migration/alertmanager.yaml
+      - examples/production/README.md
+      - examples/production/*/README.md
+      - examples/production/*/compose.yaml
+      - examples/production/*/alertforge.yaml
+      - examples/production/*/receivers.yaml
+      - examples/production/*/routes.yaml
+      - examples/production/*/Caddyfile
+      - examples/production/*/haproxy.cfg
+      - examples/production/gossip-ha/af[123].yaml
+      - examples/production/postgres-ha/init.sql
+      - examples/production/kubernetes/values*.yaml
+      - examples/notifications/README.md
+      - examples/notifications/receivers.yaml
+      - examples/notifications/templates/telegram.tmpl
+      - examples/notifications/templates/incident.tmpl
+      - deploy/compose/configs/container.yaml
+      - deploy/compose/configs/dev.yaml
+checksum:
+  algorithm: sha256
+  name_template: checksums.txt

@@ -1,0 +1,56 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: go install github.com/go-task/task/v3/cmd/task@v3.55.0
+      - run: bash scripts/install-goreleaser.sh
+      - run: task check
+      - run: task test:helm
+      - run: task test:package
+      - run: task website:build
+      - run: task test:security:built
+      - run: task test:ui
+      - run: node test/ui/demo.js
+      - run: task test:telegram
+      - run: task test:contracts
+      - run: task integration
+      - run: task test:ha
+      - run: task test:partition
+      - run: python3 scripts/restore-test.py
+      - run: task test:upgrade
+      - name: Rehearse upgrade from the last preview schema
+        shell: bash
+        run: |
+          initial=$(git log --diff-filter=A --format=%H -- backend/internal/storage/migrations/00001_initial.sql)
+          [[ "$initial" =~ ^[0-9a-f]+$ ]]
+          preview=$(mktemp -d)
+          trap 'rm -rf "$preview"' EXIT
+          git archive "$initial^" -- backend | tar -x -C "$preview"
+          go build -C "$preview/backend" -o "$preview/alertforge" ./cmd/alertforge
+          ALERTFORGE_PREVIOUS_BIN="$preview/alertforge" task test:upgrade
+      - run: task e2e
+      - run: task image
+      - run: docker compose run --rm alertforge validate

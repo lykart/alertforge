@@ -1,0 +1,20 @@
+apiVersion: alertforge.io/v1alpha1
+kind: Configuration
+server:
+  listen: ":9093"
+storage:
+  state:
+    driver: sqlite
+    path: /data/hybrid.db
+  history:
+    driver: postgres
+    dsn_file: /history.dsn
+auth:
+  silences: {type: none}
+  default:
+    type: none
+notifications:
+  mode: live
+  policy_file: /routes.yaml
+  receivers_file: /receivers.yaml
+  min_interval: 10ms

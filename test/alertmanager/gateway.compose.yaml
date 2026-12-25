@@ -1,0 +1,9 @@
+services:
+  alertforge:
+    volumes:
+      - ./gateway.yaml:/alertforge.yaml:ro
+      - ./gateway.routes.yaml:/routes.yaml:ro
+      - ../../examples/rules/correlation-by-instance.yaml:/correlation.yaml:ro
+  receiver:
+    volumes:
+      - ./gateway.py:/gateway.py:ro

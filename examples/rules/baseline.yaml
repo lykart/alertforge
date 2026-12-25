@@ -1,0 +1,6 @@
+apiVersion: alertforge.io/v1alpha1
+kind: RuleSet
+rules:
+  - name: page
+    receiver: oncall
+    match: 'status == "firing" && "severity" in labels && labels["severity"] == "critical"'

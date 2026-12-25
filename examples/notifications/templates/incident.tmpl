@@ -1,0 +1,30 @@
+{{ define "demo.incident" -}}
+{{- range $index, $alert := .Alerts }}
+{{- if eq $index 2 }}{{ "\n\n" }}More incidents in this group: {{ len $.Alerts }} total.{{ break }}{{ end }}
+{{- if $index }}{{ "\n\n" }}{{ end -}}
+<b>[{{ printf "%.48s" (or .Labels.environment "unknown") }}] {{ if eq .Status "firing" }}🔥 Active incident{{ else }}✅ Incident resolved{{ end }}</b>
+{{- with .Labels.instance }}
+<b>Instance:</b> {{ printf "%.96s" . }}
+{{- end }}
+<b>Severity:</b> {{ .Labels.severity }}
+{{- with incident . }}
+<b>Duration:</b> {{ .Duration }}
+{{- if .MemberCount }}
+<b>Alerts:</b> {{ .MemberCount }}
+{{- range $i, $member := .Members }}
+{{- if eq $i 4 }}
+… See the incident for all alerts.{{ break }}{{ end }}
+• <b>{{ .AlertName }}</b>{{ with .Summary }} — {{ printf "%.120s" . }}{{ end }}
+{{- if and .Description (ne .Description .Summary) }}
+  {{ printf "%.140s" .Description }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if .URL }}
+<a href="{{ .URL }}">Open incident</a>
+{{- else }}
+<b>ID:</b> <code>{{ .ID }}</code>
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,17 @@
+{{- if .Values.podDisruptionBudget.enabled }}
+{{- $min := int .Values.podDisruptionBudget.minAvailable }}
+{{- if ge $min (int .Values.replicaCount) }}
+{{- fail "podDisruptionBudget.minAvailable must be less than replicaCount" }}
+{{- end }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "alertforge.name" . }}
+  labels:
+    {{- include "alertforge.selector" . | nindent 4 }}
+spec:
+  minAvailable: {{ $min }}
+  selector:
+    matchLabels:
+      {{- include "alertforge.selector" . | nindent 6 }}
+{{- end }}

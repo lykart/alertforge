@@ -1,0 +1,12 @@
+apiVersion: alertforge.io/v1alpha1
+kind: CorrelationPolicy
+overlap: all
+rules:
+  - name: by-alert
+    match: 'status == "firing"'
+    group_by: [alertname]
+    window: 24h
+    missing: isolate
+    cross_source: false
+    aggregates:
+      - {name: instances, function: count_distinct, label: instance}

@@ -1,0 +1,1998 @@
+openapi: 3.1.0
+info:
+  title: AlertForge API
+  version: 0.1.0
+  description: |
+    Alert ingestion, history, simulation, administration and operational endpoints.
+    The `auth.api` policy selects Basic authentication, Bearer authentication,
+    OIDC browser sessions or anonymous access. If `auth.api` is omitted, the API inherits `auth.default`.
+    If neither is configured, read routes are disabled. Silence writes require
+    a separate explicit `auth.silences` policy. Native v1 writes also require `X-AlertForge-Write: 1`.
+    Audit reads require an explicit `auth.audit` policy. A role mismatch returns 403.
+
+    Alert history contains significant snapshots. Unchanged heartbeat updates
+    can renew a lease and advance the revision in current state without
+    appearing in history. Historical timestamps and leases may therefore lag
+    current state, and timeline revisions may skip numbers.
+security:
+  - basicAuth: []
+  - bearerAuth: []
+  - browserSession: []
+  - {}
+paths:
+  /healthz:
+    get:
+      operationId: health
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: Process is running}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+  /readyz:
+    get:
+      operationId: readiness
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: State is available and the process is accepting traffic}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: Shutting down or State unavailable}
+  /-/healthy:
+    get:
+      operationId: alertmanagerHealth
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: Process is running}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+    head:
+      operationId: alertmanagerHealthHead
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: Process is running}
+        '401': {description: Authentication required}
+        '403': {description: Insufficient privileges}
+  /-/ready:
+    get:
+      operationId: alertmanagerReady
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: State is available and the process is accepting traffic}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: Shutting down or State unavailable}
+    head:
+      operationId: alertmanagerReadyHead
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: State is available and the process is accepting traffic}
+        '401': {description: Authentication required}
+        '403': {description: Insufficient privileges}
+        '503': {description: Shutting down or State unavailable}
+  /-/reload:
+    post:
+      operationId: reloadNotifications
+      description: Reload notification settings when auth.reload is configured. Browser requests are denied.
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200': {description: Notification settings applied}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Browser request or insufficient privileges}
+        '404': {description: HTTP reload disabled}
+        '500': {description: Reload rejected; previous settings retained}
+  /metrics:
+    get:
+      operationId: metrics
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      responses:
+        '200':
+          description: Per-instance Prometheus metrics
+          content:
+            text/plain:
+              schema: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: Too many simultaneous scrapes}
+  /api/v2/status:
+    get:
+      operationId: getAlertmanagerStatus
+      description: AlertForge build, process start and public routing configuration. Cluster refers to gossip only.
+      responses:
+        '200':
+          description: Server status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [uptime, versionInfo, config, cluster]
+                properties:
+                  uptime: {type: string, format: date-time}
+                  versionInfo: {type: object, additionalProperties: {type: string}}
+                  config:
+                    type: object
+                    required: [original]
+                    properties: {original: {type: string}}
+                  cluster:
+                    type: object
+                    required: [status, peers]
+                    properties:
+                      name: {type: string}
+                      status: {type: string, enum: [disabled, settling, ready]}
+                      peers:
+                        type: array
+                        items:
+                          type: object
+                          required: [name, address]
+                          properties:
+                            name: {type: string}
+                            address: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+  /api/v2/silences:
+    get:
+      operationId: listV2Silences
+      parameters:
+        - {in: query, name: filter, schema: {type: array, items: {type: string}}}
+        - {in: query, name: active, schema: {type: boolean, default: true}}
+        - {in: query, name: pending, schema: {type: boolean, default: true}}
+        - {in: query, name: expired, schema: {type: boolean, default: true}}
+      responses:
+        '200':
+          description: Local silences
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/V2Silence'}}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+    post:
+      operationId: saveV2Silence
+      description: Requires auth.silences. The authenticated principal determines the audit actor.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/V2SilenceInput'}
+      responses:
+        '200':
+          description: Silence saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [silenceID]
+                properties: {silenceID: {type: string}}
+        '400': {description: Invalid silence}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Forbidden write}
+        '404': {description: Unknown silence or disabled policy}
+        '409': {description: Concurrent change}
+        '413': {description: Request exceeds 64 KiB or matcher work exceeds 256 units}
+        '415': {description: Unsupported content type}
+        '422': {description: Silence schema validation failed}
+  /api/v2/silence/{id}:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getV2Silence
+      responses:
+        '200':
+          description: Current silence
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/V2Silence'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '404': {description: Unknown silence or disabled policy}
+        '422': {description: Invalid silence UUID}
+    delete:
+      operationId: expireV2Silence
+      description: Requires auth.silences. Expire the current revision and retain its audit history.
+      responses:
+        '200': {description: Silence expired}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Forbidden write}
+        '404': {description: Unknown silence or disabled policy}
+        '409': {description: Concurrent change}
+        '422': {description: Invalid silence UUID}
+  /api/v2/alerts/groups:
+    get:
+      operationId: listActiveGroups
+      parameters:
+        - {in: query, name: filter, schema: {type: array, items: {type: string}}}
+        - {in: query, name: receiver_matchers, schema: {type: array, items: {type: string}}}
+        - {in: query, name: receiver, schema: {type: string}}
+        - {in: query, name: active, schema: {type: boolean, default: true}}
+        - {in: query, name: inhibited, schema: {type: boolean, default: true}}
+        - {in: query, name: silenced, schema: {type: boolean, default: true}}
+        - {in: query, name: muted, schema: {type: boolean, default: true}}
+      responses:
+        '200':
+          description: Alert groups selected by the routing policy
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [labels, routeLabels, receiver, alerts]
+                  properties:
+                    labels: {type: object, additionalProperties: {type: string}}
+                    routeLabels: {type: object, additionalProperties: {type: string}}
+                    receiver: {$ref: '#/components/schemas/Receiver'}
+                    alerts: {type: array, items: {$ref: '#/components/schemas/ActiveAlert'}}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: State unavailable or snapshot capacity exceeded}
+  /api/v2/receivers:
+    get:
+      operationId: listReceivers
+      description: Receiver names and public labels, without integration settings.
+      parameters:
+        - {in: query, name: receiver_matchers, schema: {type: array, items: {type: string}}}
+      responses:
+        '200':
+          description: Matching receivers
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Receiver'}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+  /api/v2/alerts:
+    get:
+      operationId: listActiveAlerts
+      description: Direct active State observations sorted by Alertmanager label fingerprint.
+      parameters:
+        - {in: query, name: filter, schema: {type: array, items: {type: string}}}
+        - {in: query, name: receiver_matchers, schema: {type: array, items: {type: string}}}
+        - {in: query, name: receiver, schema: {type: string}}
+        - {in: query, name: active, schema: {type: boolean, default: true}}
+        - {in: query, name: inhibited, schema: {type: boolean, default: true}}
+        - {in: query, name: silenced, schema: {type: boolean, default: true}}
+        - {in: query, name: unprocessed, schema: {type: boolean, default: true}}
+      responses:
+        '200':
+          description: Matching active and suppressed alerts
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/ActiveAlert'}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: State unavailable or snapshot capacity exceeded}
+    post:
+      operationId: ingestAlerts
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      description: |
+        Requires auth.ingest. Native mode accepts 1–1000 alerts, at most 2 MiB,
+        and up to 128 labels and 128 annotations per alert, atomically.
+        With server.alertmanager_ingest, up to 10000 alerts and 4 MiB per
+        request are allowed, without a separate label or annotation count
+        limit. An empty array succeeds and valid
+        siblings may commit on a 400 validation error. Structural errors reject
+        the entire batch. Source is assigned by policy. Use stable starts for retries.
+        Omitted or zero timestamps use the server's lifecycle inference.
+        Safe generator links are available on active reads.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 0
+              maxItems: 10000
+              items:
+                type: object
+                additionalProperties: false
+                required: [labels]
+                properties:
+                  labels:
+                    type: object
+                    minProperties: 1
+                    propertyNames: {minLength: 1}
+                    additionalProperties: {type: string}
+                  annotations:
+                    type: object
+                    propertyNames: {minLength: 1}
+                    additionalProperties: {type: string}
+                  startsAt: {type: string, format: date-time}
+                  endsAt: {type: string, format: date-time}
+                  generatorURL: {type: string}
+      responses:
+        '200': {description: Accepted in Alertmanager ingestion mode}
+        '204': {description: State transaction committed}
+        '400': {description: Invalid batch}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '413': {description: Body or field limits exceeded}
+        '415': {description: Unsupported content type or encoding}
+        '422': {description: Alertmanager schema validation failed in compatibility mode}
+        '503': {description: Storage or ingestion capacity unavailable}
+  /auth/session:
+    get:
+      operationId: sessionInfo
+      security: []
+      responses:
+        '200':
+          description: Console authentication mode and audit availability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [oidc, authenticated, audit]
+                properties:
+                  oidc: {type: boolean}
+                  authenticated: {type: boolean}
+                  audit: {type: boolean}
+  /auth/login:
+    get:
+      operationId: beginLogin
+      security: []
+      responses:
+        '302': {description: Redirect to the configured OpenID provider}
+  /auth/callback:
+    get:
+      operationId: completeLogin
+      security: []
+      responses:
+        '302': {description: Verified session established}
+        '400': {description: Invalid or expired login}
+  /auth/logout:
+    post:
+      operationId: endSession
+      security: [{browserSession: []}]
+      parameters:
+        - {in: header, name: X-AlertForge-Write, required: true, schema: {type: string, const: '1'}}
+      responses:
+        '204': {description: Local session cleared}
+        '403': {description: Forbidden write}
+  /api/v1/audit:
+    get:
+      operationId: listAudit
+      description: Requires an explicit auth.audit policy; newest first.
+      parameters:
+        - {in: query, name: before, schema: {type: integer, minimum: 1}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Committed administrative changes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  next: {type: integer}
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [sequence, at, actor, action, resource, revision]
+                      properties:
+                        sequence: {type: integer}
+                        at: {type: string, format: date-time}
+                        actor: {type: string}
+                        action: {type: string, enum: [silence.create, silence.update, silence.expire]}
+                        resource: {type: string}
+                        revision: {type: integer}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: Audit unavailable}
+  /api/v1/audit/events:
+    get:
+      operationId: listAuditEvents
+      description: Requires auth.audit. Includes silence changes, successful reloads and authenticated administrative denials, newest first.
+      parameters:
+        - {in: query, name: before, schema: {type: integer, minimum: 1}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Administrative events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  next: {type: integer}
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [sequence, at, actor, action, resource, revision]
+                      properties:
+                        sequence: {type: integer}
+                        at: {type: string, format: date-time}
+                        actor: {type: string}
+                        action: {type: string, enum: [silence.create, silence.update, silence.expire, access.denied, config.reload]}
+                        resource: {type: string, description: "Silence ID, notifications for reloads, or silence.write, config.reload or audit.read for denials."}
+                        revision: {type: integer, description: Zero for reloads and denials.}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Insufficient privileges}
+        '503': {description: Audit unavailable}
+  /api/v1/events:
+    post:
+      operationId: ingestEvents
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      description: Atomic event batch on the ingestion listener. Source comes from auth.ingest.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                heartbeat: {type: boolean}
+                events:
+                  type: array
+                  maxItems: 1000
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [id, type, occurredAt]
+                    properties:
+                      id: {type: string, minLength: 1, maxLength: 256}
+                      type: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$'}
+                      occurredAt: {type: string, format: date-time}
+                      weight: {type: integer, minimum: 1, maximum: 1000000000, default: 1}
+                      distinctKey: {type: string, maxLength: 256}
+                      labels: {type: object, maxProperties: 32, additionalProperties: {type: string}}
+              anyOf:
+                - required: [heartbeat]
+                  properties: {heartbeat: {const: true}}
+                - required: [events]
+                  properties: {events: {minItems: 1}}
+      responses:
+        '200':
+          description: Committed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted, duplicates]
+                properties:
+                  accepted: {type: integer}
+                  duplicates: {type: integer}
+        '400': {description: Invalid batch}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: Identity conflict}
+        '413': {description: Limit exceeded}
+        '415': {description: Expected JSON}
+        '503': {description: Storage unavailable or buffer full}
+    get:
+      operationId: listEvents
+      parameters:
+        - {in: query, name: source, schema: {type: string}}
+        - {in: query, name: type, schema: {type: string}}
+        - {in: query, name: from, schema: {type: string, format: date}}
+        - {in: query, name: to, schema: {type: string, format: date}}
+        - {in: query, name: before, schema: {type: integer, minimum: 1}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Event records, UTC daily summaries and independent source freshness
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EventReport'}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: Read unavailable}
+  /api/v1/gateway:
+    get:
+      operationId: gatewayStatus
+      responses:
+        '200':
+          description: Gateway publication counters since process start
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, ticks, failures, firing, resolved]
+                properties:
+                  enabled: {type: boolean}
+                  ticks: {type: integer}
+                  failures: {type: integer}
+                  firing: {type: integer}
+                  resolved: {type: integer}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v2/alertmanager/webhook:
+    post:
+      operationId: companionWebhook
+      security: [{basicAuth: []}, {bearerAuth: []}, {}]
+      description: Alertmanager v4 grouped notifications on the ingestion listener. Requires companion.webhook and auth.ingest.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, groupKey, truncatedAlerts, receiver, status, alerts, groupLabels, commonLabels, commonAnnotations, externalURL]
+              properties:
+                version: {type: string, const: '4'}
+                groupKey: {type: string}
+                truncatedAlerts: {type: integer, minimum: 0}
+                alerts: {type: array, minItems: 1, maxItems: 1000, items: {type: object}}
+      responses:
+        '204': {description: Committed}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Wrong source}
+        '503': {description: State unavailable}
+  /api/v1/companion:
+    get:
+      operationId: companionStatus
+      responses:
+        '200':
+          description: Passive Alertmanager observation and reconciliation state
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Companion'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v1/policies:
+    get:
+      operationId: activePolicies
+      summary: Read the running instance's correlation and routing policies for simulation
+      responses:
+        '200':
+          description: Validated YAML without comments. An empty string indicates a disabled policy.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [correlation, routing]
+                properties:
+                  correlation: {type: string}
+                  routing: {type: string}
+                  correlationOverview: {$ref: '#/components/schemas/CorrelationOverview'}
+                  routingOverview: {$ref: '#/components/schemas/RoutingOverview'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: Busy}
+  /api/v1/suppression:
+    get:
+      operationId: suppressionState
+      summary: Current policy and reasons by occurrence or incident ID at the last planning pass
+      responses:
+        '200':
+          description: State snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, muted]
+                properties:
+                  enabled: {type: boolean}
+                  muted:
+                    type: object
+                    additionalProperties: {type: array, items: {type: string}}
+                  policy:
+                    type: object
+                    properties:
+                      inhibitRules:
+                        type: array
+                        nullable: true
+                        items:
+                          type: object
+                          required: [name, sourceMatchers, targetMatchers]
+                          properties:
+                            name: {type: string}
+                            equal: {type: array, nullable: true, items: {type: string}}
+                            sourceMatchers: {$ref: '#/components/schemas/Matchers'}
+                            targetMatchers: {$ref: '#/components/schemas/Matchers'}
+                      schedules:
+                        type: array
+                        nullable: true
+                        items:
+                          type: object
+                          required: [name, matchers, start, end, location, mode]
+                          properties:
+                            name: {type: string}
+                            matchers: {$ref: '#/components/schemas/Matchers'}
+                            weekdays: {type: array, nullable: true, items: {type: string}}
+                            location: {type: string}
+                            start: {type: string}
+                            end: {type: string}
+                            mode: {type: string, enum: [mute, active, repeat]}
+                            repeatInterval: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: State unavailable}
+  /api/v1/silences:
+    get:
+      operationId: listSilences
+      responses:
+        '200': {$ref: '#/components/responses/SilenceList'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    post:
+      operationId: saveSilence
+      parameters:
+        - $ref: '#/components/parameters/WriteHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SilenceInput'}
+      responses:
+        '200': {$ref: '#/components/responses/SilenceSaved'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Write denied}
+        '409': {description: Revision conflict}
+  /api/v1/silences/{id}:
+    get:
+      operationId: silenceHistory
+      parameters:
+        - $ref: '#/components/parameters/SilenceId'
+      responses:
+        '200': {$ref: '#/components/responses/SilenceList'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: Unknown silence}
+  /api/v1/silences/{id}/expire:
+    post:
+      operationId: expireSilence
+      parameters:
+        - $ref: '#/components/parameters/SilenceId'
+        - $ref: '#/components/parameters/WriteHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision: {type: integer, minimum: 1}
+      responses:
+        '200': {$ref: '#/components/responses/SilenceSaved'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Write denied}
+        '409': {description: Revision conflict}
+  /api/v1/notifications:
+    get:
+      operationId: listNotifications
+      summary: Notification decisions and delivery attempts in descending sequence order
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/AfterDecision'
+        - name: status
+          in: query
+          schema: {$ref: '#/components/schemas/NotificationStatus'}
+      responses:
+        '200':
+          description: Jobs from State. Test deliveries refer only to the local sink.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotificationPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: State unavailable or busy}
+  /api/v1/correlation/incidents:
+    get:
+      operationId: correlationIncidents
+      summary: Current open incident IDs by correlation group ID
+      responses:
+        '200':
+          description: Open incident references, independent of the incident list cursor
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {type: array, items: {type: string}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: State unavailable or busy}
+  /api/v1/routing/compare:
+    post:
+      operationId: compareRouting
+      summary: Simulate both routing policies on the same recorded inputs
+      parameters:
+        - {name: from, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: true, schema: {type: string, format: date-time}}
+      requestBody:
+        $ref: '#/components/requestBodies/PolicyPair'
+      responses:
+        '200':
+          description: Traces and firing occurrences never selected or covered by a routed incident.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RoutingComparison'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request, recording or trace limit exceeded}
+        '415': {description: Expected application/json}
+        '422': {$ref: '#/components/responses/RuleError'}
+        '503': {description: Unavailable, busy or deadline exceeded}
+  /api/v1/correlation/compare:
+    post:
+      operationId: compareCorrelation
+      summary: Evaluate both correlation policies on one journal snapshot
+      parameters:
+        - {name: at, in: query, required: true, schema: {type: string, format: date-time}}
+      requestBody:
+        $ref: '#/components/requestBodies/PolicyPair'
+      responses:
+        '200':
+          description: Group membership at the same cutoff for each policy.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CorrelationComparison'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request, recording or group limit exceeded}
+        '415': {description: Expected application/json}
+        '422': {$ref: '#/components/responses/RuleError'}
+        '503': {description: Unavailable, busy or deadline exceeded}
+  /api/v1/routing/trace:
+    post:
+      operationId: traceRoutes
+      summary: Simulate an ordered routing policy on recorded alerts and incident decisions
+      description: Timers start at the inclusive lower bound. No delivery or state changes.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          required: true
+          schema: {type: string, format: date-time}
+      requestBody:
+        $ref: '#/components/requestBodies/Document'
+      responses:
+        '200':
+          description: Simulated decisions in virtual time order.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RoutingTrace'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request, recording or trace limit exceeded}
+        '415': {description: Expected application/json}
+        '422': {$ref: '#/components/responses/RuleError'}
+        '503': {description: Unavailable, busy or deadline exceeded}
+  /api/v1/incidents:
+    get:
+      operationId: listIncidents
+      summary: Latest incident decisions in descending decision order
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/AfterDecision'
+        - name: state
+          in: query
+          schema: {$ref: '#/components/schemas/IncidentState'}
+      responses:
+        '200': {$ref: '#/components/responses/IncidentPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {description: State unavailable or busy}
+  /api/v1/incidents/{id}:
+    get:
+      operationId: incidentDecisions
+      summary: Decision snapshots for an incident, newest first
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/AfterDecision'
+      responses:
+        '200': {$ref: '#/components/responses/IncidentPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: Unknown incident}
+        '503': {description: State unavailable or busy}
+  /api/v1/correlation:
+    post:
+      operationId: correlate
+      summary: Evaluate temporary shadow groups at a live or historical instant
+      description: |
+        For each rule, consider the latest firing change per occurrence in
+        [at - window, at). Closed periods leave the group. Omit at to sample
+        server time. Nothing is installed or delivered.
+      parameters:
+        - name: at
+          in: query
+          schema: {type: string, format: date-time}
+      requestBody:
+        $ref: '#/components/requestBodies/Document'
+      responses:
+        '200':
+          description: Ordered shadow groups, members and coverage warnings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Correlation'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request, recording or membership limit exceeded}
+        '415': {description: Expected application/json}
+        '422': {$ref: '#/components/responses/RuleError'}
+        '503': {description: History unavailable, busy or deadline exceeded}
+  /api/v1/rules/validate:
+    post:
+      operationId: validateRules
+      summary: Compile a temporary RuleSet without installing it
+      requestBody:
+        $ref: '#/components/requestBodies/Document'
+      responses:
+        '200':
+          description: The document compiled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [valid]
+                properties:
+                  valid: {type: boolean}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request too large}
+        '415': {description: Expected application/json}
+        '422': {$ref: '#/components/responses/RuleError'}
+        '503': {description: Busy or deadline exceeded}
+  /api/v1/rules/import:
+    post:
+      operationId: previewAlertmanager
+      summary: Preview Alertmanager v0.35.1 receiver selection without file access or amtool
+      requestBody:
+        $ref: '#/components/requestBodies/Document'
+      responses:
+        '200':
+          description: Assessment only. A blocked translation has no YAML candidate.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [diagnostics, deployable]
+                properties:
+                  deployable: {type: boolean, enum: [false]}
+                  yaml: {type: string}
+                  diagnostics:
+                    type: array
+                    items:
+                      type: object
+                      required: [source, target, outcome, reason]
+                      properties:
+                        source: {type: string}
+                        target: {type: string}
+                        outcome: {type: string}
+                        reason: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request too large}
+        '415': {description: Expected application/json}
+        '503': {description: Busy or deadline exceeded}
+  /api/v1/rules/compare:
+    post:
+      operationId: compareRules
+      summary: Compare two temporary RuleSets against a single read-only replay
+      parameters:
+        - {name: from, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: source, in: query, schema: {type: string}}
+        - name: label
+          in: query
+          style: form
+          explode: true
+          schema: {type: array, maxItems: 16, items: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [baseline, candidate]
+              properties:
+                baseline: {type: string}
+                candidate: {type: string}
+      responses:
+        '200':
+          description: Simulated matches only. Includes initial snapshots.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RuleComparison'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {description: Request or recording too large}
+        '415': {description: Expected application/json}
+        '422': {$ref: '#/components/responses/RuleError'}
+        '503': {description: History unavailable, busy or deadline exceeded}
+  /api/v1/overview:
+    get:
+      operationId: getOverview
+      summary: Current alert counts and recorded activity
+      description: |
+        Active, critical, severity and source counts cover all current state.
+        The window applies only to recorded history, by UTC observation time.
+        When history is unavailable the recording field is absent.
+      parameters:
+        - name: window
+          in: query
+          schema: {type: string, enum: [1h, 6h, 24h, 7d], default: 24h}
+      responses:
+        '200':
+          description: State and optional history aggregates.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Overview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: Overview unavailable or service busy.
+  /api/v1/replay:
+    get:
+      operationId: replayHistory
+      summary: Reconstruct recorded changes without modifying live state
+      description: |
+        Initial firing snapshots precede the observation window. Changes are
+        ordered by observation time, then sequence. Warnings indicate partial
+        evidence. No expiry is inferred from unrecorded renewals.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Inclusive observation time.
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          required: true
+          description: Exclusive observation time.
+          schema: {type: string, format: date-time}
+        - name: source
+          in: query
+          schema: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$'}
+        - name: label
+          in: query
+          description: Exact key=value filters with distinct keys.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 16
+            items: {type: string}
+      responses:
+        '200':
+          description: Versioned replay result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Replay'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          description: Recording too large. Narrow the window or filters.
+        '503':
+          description: History unavailable or service busy.
+  /api/v1/system:
+    get:
+      operationId: getSystem
+      summary: Read storage health and non-sensitive runtime settings
+      responses:
+        '200':
+          description: State and export status. Database sizes are optional.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/System'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: State unavailable or service busy.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/alerts:
+    get:
+      operationId: listAlerts
+      summary: List alert occurrences
+      description: |
+        Ordered by `startsAt` descending, then `id` descending. If both time
+        bounds are specified, `from` must be earlier than `to`.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: source
+          in: query
+          description: Match the source ID exactly.
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/AlertStatus'
+        - name: muted
+          in: query
+          description: Match current suppression. Only firing occurrences can be muted.
+          schema: {type: boolean}
+        - name: from
+          in: query
+          description: Inclusive lower bound on `startsAt`.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Exclusive upper bound on `startsAt`.
+          schema:
+            type: string
+            format: date-time
+        - name: label
+          in: query
+          description: |
+            Repeat `label=key=value` for up to 16 distinct label keys.
+            Each key and value must match exactly; all filters must match.
+          style: form
+          explode: true
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 16
+            items:
+              type: string
+              pattern: '^[^=]+='
+          example: ['service=checkout', 'severity=critical']
+      responses:
+        '200':
+          description: A page of matching alert occurrences.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/HistoryServiceUnavailable'
+  /api/v1/alerts/{id}:
+    parameters:
+      - $ref: '#/components/parameters/AlertId'
+    get:
+      operationId: getAlert
+      summary: Get an alert occurrence
+      responses:
+        '200':
+          description: The requested alert occurrence.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/AlertNotFound'
+        '503':
+          $ref: '#/components/responses/HistoryServiceUnavailable'
+  /api/v1/alerts/{id}/timeline:
+    parameters:
+      - $ref: '#/components/parameters/AlertId'
+    get:
+      operationId: listAlertTimeline
+      summary: List significant changes to an alert occurrence
+      description: Ordered by `sequence` ascending. Unchanged heartbeats are omitted.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of timeline snapshots for the requested alert.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimelinePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/AlertNotFound'
+        '503':
+          $ref: '#/components/responses/HistoryServiceUnavailable'
+  /api/v1/sources:
+    get:
+      operationId: listSources
+      summary: List known alert sources
+      description: |
+        Lists source identities known to the state store, ordered by `id`
+        ascending. If the state store is available, this endpoint still returns
+        `200` with `history.available` set to `false` when history is unreachable.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of known sources.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourcePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: State is unavailable or the service cannot handle the request.
+          content:
+            text/plain:
+              schema:
+                type: string
+components:
+  requestBodies:
+    PolicyPair:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [baseline, candidate]
+            additionalProperties: false
+            properties:
+              baseline: {type: string}
+              candidate: {type: string}
+    Document:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [document]
+            additionalProperties: false
+            properties:
+              document: {type: string}
+  securitySchemes:
+    browserSession:
+      type: apiKey
+      in: cookie
+      name: __Host-alertforge-session
+    basicAuth:
+      type: http
+      scheme: basic
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    WriteHeader:
+      name: X-AlertForge-Write
+      in: header
+      required: true
+      schema: {type: string, enum: ['1']}
+    SilenceId:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    AfterDecision:
+      name: after
+      in: query
+      description: Return decisions strictly older than this sequence.
+      schema: {type: integer, minimum: 1}
+    AlertId:
+      name: id
+      in: path
+      required: true
+      description: Alert occurrence ID in canonical lowercase UUID form.
+      schema:
+        type: string
+        format: uuid
+    Limit:
+      name: limit
+      in: query
+      description: Maximum number of items to return.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 20
+        default: 10
+    Cursor:
+      name: cursor
+      in: query
+      description: |
+        Opaque `nextCursor` value from a previous page. Keep the same path
+        and filters; the page limit may change.
+      schema:
+        type: string
+        minLength: 1
+  responses:
+    SilenceList:
+      description: Current and pending silences first, then expired; individual revision histories are newest first
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data, writable]
+            properties:
+              data: {type: array, items: {$ref: '#/components/schemas/Silence'}}
+              writable: {type: boolean}
+    SilenceSaved:
+      description: Committed revision
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Silence'}
+    IncidentPage:
+      description: Decisions from State, including the last contributing members during recovery.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/IncidentPage'}
+    RuleError:
+      description: Invalid rules or evaluation failed
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+    BadRequest:
+      description: Invalid ID or query parameters, including unsupported query parameters.
+      content:
+        text/plain:
+          schema:
+            type: string
+    Unauthorized:
+      description: Credentials required by the configured policy are missing or invalid.
+      content:
+        text/plain:
+          schema:
+            type: string
+    AlertNotFound:
+      description: No alert occurrence exists with the requested ID.
+      content:
+        text/plain:
+          schema:
+            type: string
+    HistoryServiceUnavailable:
+      description: |
+        History is unreachable or the service cannot handle the request.
+        Unreachable history returns JSON with `history.available` set to
+        `false`. Other service unavailability returns plain text.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/HistoryError'
+        text/plain:
+          schema:
+            type: string
+  schemas:
+    ActiveAlert:
+      type: object
+      required: [labels, annotations, startsAt, endsAt, updatedAt, fingerprint, receivers, status]
+      properties:
+        labels: {type: object, additionalProperties: {type: string}}
+        annotations: {type: object, additionalProperties: {type: string}}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        generatorURL: {type: string}
+        fingerprint: {type: string}
+        receivers: {type: array, items: {$ref: '#/components/schemas/Receiver'}}
+        status:
+          type: object
+          required: [state, silencedBy, inhibitedBy, mutedBy]
+          properties:
+            state: {type: string, enum: [active, suppressed]}
+            silencedBy: {type: array, items: {type: string}}
+            inhibitedBy: {type: array, items: {type: string}}
+            mutedBy: {type: array, items: {type: string}}
+    V2SilenceInput:
+      type: object
+      required: [matchers, startsAt, endsAt, createdBy, comment]
+      properties:
+        id: {type: string}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time}
+        createdBy: {type: string}
+        comment: {type: string}
+        annotations: {type: object, additionalProperties: {type: string}}
+        matchers:
+          type: array
+          minItems: 1
+          description: Up to 256 units. Each exact matcher costs one unit and each regex matcher costs eight.
+          items:
+            type: object
+            required: [name, value, isRegex]
+            properties:
+              name: {type: string}
+              value: {type: string}
+              isRegex: {type: boolean}
+              isEqual: {type: boolean, default: true}
+    V2Silence:
+      allOf:
+        - {$ref: '#/components/schemas/V2SilenceInput'}
+        - type: object
+          required: [id, updatedAt, status]
+          properties:
+            updatedAt: {type: string, format: date-time}
+            status:
+              type: object
+              required: [state]
+              properties:
+                state: {type: string, enum: [active, pending, expired]}
+    Receiver:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+    EventReport:
+      type: object
+      required: [data, daily, sources, dailyTruncated, sourcesTruncated, staleAfterSeconds, history]
+      properties:
+        next: {type: integer}
+        dailyTruncated: {type: boolean}
+        sourcesTruncated: {type: boolean}
+        staleAfterSeconds: {type: integer}
+        history:
+          type: object
+          required: [available, pendingBytes, dropped]
+          properties:
+            available: {type: boolean}
+            pendingBytes: {type: integer}
+            dropped: {type: integer}
+        data:
+          type: array
+          items:
+            type: object
+            required: [sequence, sourceId, id, type, occurredAt, observedAt, weight]
+            properties:
+              sequence: {type: integer}
+              sourceId: {type: string}
+              id: {type: string}
+              type: {type: string}
+              occurredAt: {type: string, format: date-time}
+              observedAt: {type: string, format: date-time}
+              weight: {type: integer}
+              labels: {type: object, additionalProperties: {type: string}}
+        daily:
+          type: array
+          items:
+            type: object
+            required: [day, sourceId, type, count, weight, distinct, capped]
+            properties:
+              day: {type: string, format: date}
+              sourceId: {type: string}
+              type: {type: string}
+              count: {type: integer}
+              weight: {type: integer}
+              distinct: {type: integer}
+              capped: {type: boolean}
+        sources:
+          type: array
+          items:
+            type: object
+            required: [sourceId, lastSeenAt, status]
+            properties:
+              sourceId: {type: string}
+              lastSeenAt: {type: string, format: date-time}
+              lastEventAt: {type: string, format: date-time}
+              status: {type: string, enum: [fresh, stale]}
+    Companion:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: {type: boolean}
+        sourceId: {type: string}
+        lastSuccess: {type: string, format: date-time}
+        lastWebhook: {type: string, format: date-time}
+        lastFailure: {type: string, format: date-time}
+        ignored: {type: integer}
+        truncated: {type: integer}
+        inferred: {type: integer}
+        failures: {type: integer}
+        alerts:
+          type: array
+          items:
+            type: object
+            required: [id, state, missing]
+            properties:
+              id: {type: string}
+              state: {type: string}
+              missing: {type: integer}
+              missingSince: {type: string, format: date-time}
+              silencedBy: {type: [array, 'null'], items: {type: string}}
+              inhibitedBy: {type: [array, 'null'], items: {type: string}}
+              mutedBy: {type: [array, 'null'], items: {type: string}}
+        silences:
+          type: array
+          items:
+            type: object
+            required: [id, status, comment, createdBy, startsAt, endsAt, matchers]
+            properties:
+              id: {type: string}
+              status: {type: string}
+              comment: {type: string}
+              createdBy: {type: string}
+              startsAt: {type: string, format: date-time}
+              endsAt: {type: string, format: date-time}
+              matchers:
+                type: array
+                items:
+                  type: object
+                  required: [name, value, isRegex, isEqual]
+                  properties:
+                    name: {type: string}
+                    value: {type: string}
+                    isRegex: {type: boolean}
+                    isEqual: {type: boolean}
+    SilenceInput:
+      type: object
+      required: [matchers, startsAt, endsAt, comment]
+      properties:
+        id: {type: string}
+        revision: {type: integer}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time}
+        comment: {type: string, maxLength: 1024}
+        matchers: {$ref: '#/components/schemas/Matchers'}
+    Matchers:
+      type: array
+      minItems: 1
+      maxItems: 16
+      items:
+        type: object
+        required: [name, op, value]
+        properties:
+          name: {type: string}
+          op: {type: string, enum: ['=', '!=', '=~', '!~']}
+          value: {type: string}
+    Silence:
+      allOf:
+        - $ref: '#/components/schemas/SilenceInput'
+        - type: object
+          required: [id, revision, actor, updatedAt, status]
+          properties:
+            id: {type: string}
+            revision: {type: integer}
+            actor: {type: string}
+            updatedAt: {type: string, format: date-time}
+            expiredAt: {type: string, format: date-time}
+            status: {type: string, enum: [pending, active, expired]}
+    NotificationStatus:
+      type: string
+      enum: [shadow, pending, sending, retry, delivered, failed, obsolete]
+    NotificationMode:
+      type: string
+      description: Current native delivery configuration, independent of Gateway and historical job modes.
+      enum: [disabled, shadow, test, live]
+    NotificationPage:
+      type: object
+      required: [data, notificationMode]
+      properties:
+        notificationMode: {$ref: '#/components/schemas/NotificationMode'}
+        data: {type: array, items: {$ref: '#/components/schemas/NotificationJob'}}
+        next: {type: integer}
+    NotificationJob:
+      type: object
+      required: [sequence, id, version, groupId, route, receiver, target, action, reason, mode, status, createdAt, updatedAt, attempts, history, subjects]
+      properties:
+        sequence: {type: integer}
+        id: {type: string}
+        version: {type: string}
+        groupId: {type: string}
+        route: {type: string}
+        receiver: {type: string}
+        integration: {type: string, description: Integration type and zero-based index for live delivery.}
+        target: {type: string}
+        action: {type: string}
+        reason: {type: string}
+        mode: {type: string}
+        status: {$ref: '#/components/schemas/NotificationStatus'}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        dueAt: {type: string, format: date-time}
+        attempts: {type: integer}
+        history:
+          type: array
+          items:
+            type: object
+            required: [number, at, outcome]
+            properties:
+              number: {type: integer}
+              at: {type: string, format: date-time}
+              outcome: {type: string}
+        subjects:
+          type: array
+          items:
+            type: object
+            required: [id, name, sourceId, sequence]
+            properties:
+              id: {type: string}
+              name: {type: string}
+              sourceId: {type: string}
+              sequence: {type: integer}
+    CorrelationOverview:
+      type: object
+      required: [overlap, rules]
+      properties:
+        overlap: {type: string}
+        rules:
+          type: array
+          items:
+            type: object
+            required: [name, match, groupBy, window, missing, crossSource, aggregates]
+            properties:
+              name: {type: string}
+              match: {type: string}
+              groupBy: {type: array, items: {type: string}}
+              window: {type: string}
+              missing: {type: string}
+              crossSource: {type: boolean}
+              aggregates:
+                type: array
+                items:
+                  type: object
+                  required: [name, function, label]
+                  properties:
+                    name: {type: string}
+                    function: {type: string}
+                    label: {type: string}
+    RoutingOverview:
+      type: object
+      required: [tree, groupBySource, routes]
+      properties:
+        tree: {type: boolean}
+        groupBySource: {type: boolean}
+        routes:
+          type: array
+          items:
+            type: object
+            required: [name, target, match, receiver, depth, groupBy, groupWait, groupInterval, repeatInterval, sendResolved, continue, bypass, escalations, muteTimeIntervals, activeTimeIntervals]
+            properties:
+              name: {type: string}
+              target: {type: string}
+              match: {type: string}
+              receiver: {type: string}
+              depth: {type: integer}
+              groupBy: {type: array, items: {type: string}}
+              groupWait: {type: string}
+              groupInterval: {type: string}
+              repeatInterval: {type: string}
+              sendResolved: {type: boolean}
+              continue: {type: boolean}
+              bypass: {type: boolean}
+              muteTimeIntervals: {type: array, items: {type: string}}
+              activeTimeIntervals: {type: array, items: {type: string}}
+              escalations:
+                type: array
+                items:
+                  type: object
+                  required: [after, receiver]
+                  properties:
+                    after: {type: string}
+                    receiver: {type: string}
+    RoutingComparison:
+      type: object
+      required: [baseline, candidate, baselineUnrouted, candidateUnrouted]
+      properties:
+        baseline: {$ref: '#/components/schemas/RoutingTrace'}
+        candidate: {$ref: '#/components/schemas/RoutingTrace'}
+        baselineUnrouted: {type: array, items: {$ref: '#/components/schemas/UnroutedAlert'}}
+        candidateUnrouted: {type: array, items: {$ref: '#/components/schemas/UnroutedAlert'}}
+    UnroutedAlert:
+      type: object
+      required: [id, name, sourceId, sequence]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        sourceId: {type: string}
+        sequence: {type: integer, format: int64}
+    CorrelationComparison:
+      type: object
+      required: [baseline, candidate]
+      properties:
+        baseline: {$ref: '#/components/schemas/Correlation'}
+        candidate: {$ref: '#/components/schemas/Correlation'}
+    RoutingTrace:
+      type: object
+      required: [from, to, version, warnings, decisions]
+      properties:
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+        version: {type: string}
+        warnings: {type: array, items: {type: string}}
+        decisions:
+          type: array
+          items:
+            type: object
+            required: [at, action, reason, route, receiver, target, subjects]
+            properties:
+              at: {type: string, format: date-time}
+              action: {type: string, enum: [selected, suppressed, open, update, repeat, escalate, resolved]}
+              reason: {type: string}
+              route: {type: string}
+              receiver: {type: string}
+              target: {type: string, enum: [alert, incident]}
+              groupId: {type: string}
+              dueAt: {type: string, format: date-time}
+              subjects:
+                type: array
+                items:
+                  type: object
+                  required: [id, name, sequence, sourceId]
+                  properties:
+                    id: {type: string}
+                    name: {type: string}
+                    sequence: {type: integer}
+                    sourceId: {type: string}
+    IncidentState:
+      type: string
+      enum: [pending, active, recovering, resolved]
+    IncidentPage:
+      type: object
+      required: [data, notificationMode]
+      properties:
+        notificationMode: {$ref: '#/components/schemas/NotificationMode'}
+        data: {type: array, items: {$ref: '#/components/schemas/IncidentDecision'}}
+        next: {type: integer}
+    IncidentDecision:
+      type: object
+      required: [sequence, reason, incident]
+      properties:
+        sequence: {type: integer}
+        reason: {type: string}
+        incident: {$ref: '#/components/schemas/Incident'}
+    Incident:
+      type: object
+      required: [id, groupId, version, rule, labels, state, severity, flapping, createdAt, updatedAt, members]
+      properties:
+        id: {type: string, format: uuid}
+        groupId: {type: string}
+        version: {type: string}
+        rule: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+        state: {$ref: '#/components/schemas/IncidentState'}
+        severity: {type: string}
+        flapping: {type: boolean}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        deadline: {type: string, format: date-time}
+        transitions: {type: array, items: {type: string, format: date-time}}
+        members:
+          type: array
+          items:
+            type: object
+            required: [occurrenceId, sequence, sourceId, alertName, instance, severity, observedAt]
+            properties:
+              occurrenceId: {type: string, format: uuid}
+              sequence: {type: integer}
+              sourceId: {type: string}
+              alertName: {type: string}
+              instance: {type: string}
+              severity: {type: string}
+              observedAt: {type: string, format: date-time}
+    Correlation:
+      type: object
+      required: [asOf, version, warnings, skipped, groups]
+      properties:
+        asOf: {type: string, format: date-time}
+        version: {type: string}
+        warnings: {type: array, items: {type: string}}
+        skipped: {type: integer, minimum: 0}
+        groups:
+          type: array
+          items:
+            type: object
+            required: [id, rule, labels, isolated, window, count, aggregates, members]
+            properties:
+              id: {type: string}
+              rule: {type: string}
+              sourceId: {type: string, description: Absent only for cross-source rules.}
+              labels: {type: object, additionalProperties: {type: string}}
+              isolated: {type: boolean}
+              window: {type: string}
+              count: {type: integer, minimum: 1}
+              aggregates: {type: object, additionalProperties: {type: number}}
+              members:
+                type: array
+                items:
+                  type: object
+                  required: [occurrenceId, sequence, sourceId, observedAt]
+                  properties:
+                    occurrenceId: {type: string}
+                    sequence: {type: integer}
+                    sourceId: {type: string}
+                    alertName: {type: string}
+                    instance: {type: string}
+                    observedAt: {type: string, format: date-time}
+    RuleDecisions:
+      type: array
+      items:
+        type: object
+        required: [name]
+        properties:
+          name: {type: string}
+          receiver: {type: string}
+    RuleComparison:
+      type: object
+      required: [formatVersion, from, to, warnings, changedRows, rows]
+      properties:
+        formatVersion: {type: integer, enum: [1]}
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+        warnings: {type: array, items: {type: string}}
+        changedRows: {type: integer}
+        rows:
+          type: array
+          items:
+            type: object
+            required: [occurrenceId, sourceId, sequence, observedAt, status, kind, initial, simulation]
+            properties:
+              occurrenceId: {type: string}
+              sourceId: {type: string}
+              alertName: {type: string}
+              sequence: {type: integer}
+              observedAt: {type: string, format: date-time}
+              status: {$ref: '#/components/schemas/AlertStatus'}
+              kind: {type: string}
+              initial: {type: boolean}
+              simulation:
+                type: object
+                required: [baseline, candidate, added, removed, changed]
+                properties:
+                  baseline: {$ref: '#/components/schemas/RuleDecisions'}
+                  candidate: {$ref: '#/components/schemas/RuleDecisions'}
+                  added: {$ref: '#/components/schemas/RuleDecisions'}
+                  removed: {$ref: '#/components/schemas/RuleDecisions'}
+                  changed: {type: boolean}
+    NamedCount:
+      type: object
+      required: [name, count]
+      properties:
+        name: {type: string}
+        count: {type: integer, minimum: 0}
+    Overview:
+      type: object
+      required: [asOf, active, critical, sources, severity, history]
+      properties:
+        asOf: {type: string, format: date-time}
+        active: {type: integer, minimum: 0}
+        critical: {type: integer, minimum: 0}
+        sources: {type: integer, minimum: 0}
+        severity:
+          type: array
+          items: {$ref: '#/components/schemas/NamedCount'}
+        history: {$ref: '#/components/schemas/History'}
+        recording:
+          type: object
+          required: [activity, top, recent, outsideRetention]
+          properties:
+            outsideRetention: {type: boolean}
+            activity:
+              description: Openings in 24 contiguous half-open intervals ending at asOf.
+              type: array
+              minItems: 24
+              maxItems: 24
+              items:
+                type: object
+                required: [from, count]
+                properties:
+                  from: {type: string, format: date-time}
+                  count: {type: integer, minimum: 0}
+            top:
+              type: array
+              maxItems: 5
+              items: {$ref: '#/components/schemas/NamedCount'}
+            recent:
+              type: array
+              maxItems: 8
+              items: {$ref: '#/components/schemas/TimelineItem'}
+    Replay:
+      type: object
+      required: [formatVersion, from, to, initial, changes, activeAtEnd, warnings]
+      properties:
+        formatVersion: {type: integer, enum: [1]}
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+        initial:
+          type: array
+          items: {$ref: '#/components/schemas/TimelineItem'}
+        changes:
+          type: array
+          items: {$ref: '#/components/schemas/TimelineItem'}
+        activeAtEnd: {type: integer, minimum: 0}
+        warnings:
+          type: array
+          items: {type: string}
+    System:
+      type: object
+      required: [version, stateDriver, historyDriver, split, ready, retention, history, exportLagSeconds]
+      properties:
+        version: {type: string}
+        stateDriver: {type: string, enum: [sqlite, postgres]}
+        historyDriver: {type: string, enum: [sqlite, postgres]}
+        split: {type: boolean}
+        ready: {type: boolean}
+        retention:
+          type: object
+          required: [occurrenceDays, journalDays]
+          properties:
+            occurrenceDays: {type: integer}
+            journalDays: {type: integer}
+        history:
+          $ref: '#/components/schemas/History'
+        exportLagSeconds: {type: number, minimum: 0}
+        stateBytes: {type: integer, format: int64}
+        historyBytes: {type: integer, format: int64}
+    History:
+      type: object
+      required: [available, pendingBytes, dropped]
+      properties:
+        available:
+          type: boolean
+          description: Whether the history store is reachable.
+        pendingBytes:
+          type: integer
+          format: int64
+          minimum: 0
+          description: History payload bytes pending export.
+        dropped:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Number of dropped history changes.
+        firstGapAt:
+          type: string
+          format: date-time
+          description: Earliest affected observation time, if known.
+        lastGapAt:
+          type: string
+          format: date-time
+          description: Latest affected observation time, if known.
+    HistoryError:
+      type: object
+      required: [error, history]
+      properties:
+        error:
+          type: string
+        history:
+          allOf:
+            - $ref: '#/components/schemas/History'
+            - properties:
+                available:
+                  const: false
+    AlertStatus:
+      type: string
+      enum: [firing, resolved, expired, superseded]
+    Alert:
+      type: object
+      required:
+        [id, sourceId, fingerprint, labels, annotations, status, revision, startsAt, firstSeenAt, lastSeenAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        sourceId:
+          type: string
+        fingerprint:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        annotations:
+          type: object
+          additionalProperties:
+            type: string
+        status:
+          $ref: '#/components/schemas/AlertStatus'
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        startsAt:
+          type: string
+          format: date-time
+        firstSeenAt:
+          type: string
+          format: date-time
+        lastSeenAt:
+          type: string
+          format: date-time
+        validUntil:
+          type: string
+          format: date-time
+          description: Lease deadline, when present.
+        endsAt:
+          type: string
+          format: date-time
+          description: Recorded end of the occurrence, when present.
+    TimelineItem:
+      type: object
+      required: [sequence, kind, observedAt, alert]
+      properties:
+        sequence:
+          type: integer
+          format: int64
+        kind:
+          type: string
+          enum: [opened, updated, closed, restored, corrected, expired, superseded, inferred_end]
+        observedAt:
+          type: string
+          format: date-time
+        alert:
+          $ref: '#/components/schemas/Alert'
+    Source:
+      type: object
+      required: [id, lastSeenAt, active, total]
+      properties:
+        id:
+          type: string
+        lastSeenAt:
+          type: string
+          format: date-time
+        active:
+          type: integer
+          format: int64
+          minimum: 0
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+    NextCursor:
+      type: string
+      description: Opaque cursor for the next page. Omitted on the last page.
+    AlertPage:
+      type: object
+      required: [data, history]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Alert'
+        history:
+          $ref: '#/components/schemas/History'
+        nextCursor:
+          $ref: '#/components/schemas/NextCursor'
+    AlertDetail:
+      type: object
+      required: [data, history]
+      properties:
+        data:
+          $ref: '#/components/schemas/Alert'
+        history:
+          $ref: '#/components/schemas/History'
+    TimelinePage:
+      type: object
+      required: [data, history]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimelineItem'
+        history:
+          $ref: '#/components/schemas/History'
+        nextCursor:
+          $ref: '#/components/schemas/NextCursor'
+    SourcePage:
+      type: object
+      required: [data, history]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Source'
+        history:
+          $ref: '#/components/schemas/History'
+        nextCursor:
+          $ref: '#/components/schemas/NextCursor'

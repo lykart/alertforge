@@ -1,0 +1,56 @@
+services:
+  alertforge:
+    build: .
+    image: alertforge:dev
+    read_only: true
+    stop_grace_period: 15s
+    ports:
+      - "127.0.0.1:${ALERTFORGE_PORT:-9093}:9093"
+    volumes:
+      - alertforge-data:/data
+      - ./deploy/compose/configs/${ALERTFORGE_PROFILE:-container}.yaml:/alertforge.yaml:ro
+      - ./deploy/compose/configs/dev-postgres.dsn:/run/secrets/postgres-dsn:ro
+      - ./deploy/compose/configs/dev-history.dsn:/run/secrets/history-dsn:ro
+    networks: [default, storage]
+
+  postgres:
+    profiles: [postgres]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: alertforge
+      POSTGRES_USER: alertforge
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./deploy/compose/configs/dev-init.sql:/docker-entrypoint-initdb.d/history.sql:ro
+    networks: [storage]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "alertforge", "-d", "alertforge"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  postgres-test:
+    profiles: [test]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: alertforge_test
+      POSTGRES_USER: alertforge
+      POSTGRES_HOST_AUTH_METHOD: trust
+    tmpfs:
+      - /var/lib/postgresql/data
+    ports:
+      - "127.0.0.1::5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "alertforge", "-d", "alertforge_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+networks:
+  storage:
+    internal: true
+
+volumes:
+  alertforge-data:
+  postgres-data:

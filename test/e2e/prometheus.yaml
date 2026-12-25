@@ -1,0 +1,10 @@
+rule_files: [/rules.yaml]
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertforge:9093"]
+      authorization:
+        credentials_file: /run/secrets/prometheus
+    - static_configs:
+        - targets: ["receiver:8080"]
+      path_prefix: /prometheus

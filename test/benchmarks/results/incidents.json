@@ -1,0 +1,70 @@
+{
+  "versions": {
+    "alertforge": "alertforge dev",
+    "sha256": "7c033e917d9807396e6f218ed8e811241e3ec9d334b7fe14724602041803939c",
+    "python": "3.15.2",
+    "os": "Darwin",
+    "arch": "arm64"
+  },
+  "conditions": {
+    "storage": "fresh SQLite per arm",
+    "mode": "shadow",
+    "batches": [
+      "firing",
+      "resolved after both arms opened"
+    ],
+    "instances": 4,
+    "names_per_instance": [
+      "HighLatency",
+      "QueueFull",
+      "HighCPU",
+      "RequestErrors"
+    ],
+    "singleton_instances": 3,
+    "alerts": 19,
+    "group_by": [
+      "alertname",
+      "instance"
+    ],
+    "group_wait": "10s",
+    "group_interval": "1s",
+    "repeat_interval": "1h",
+    "correlation": "instance, min 2, window 10m, wait/stable 0s"
+  },
+  "baseline": {
+    "jobs": 38,
+    "by_action": {
+      "resolved": 19,
+      "open": 19
+    },
+    "by_target": {
+      "alert": 38
+    },
+    "control_jobs": 6
+  },
+  "incident_route": {
+    "jobs": 14,
+    "by_action": {
+      "resolved": 7,
+      "open": 7
+    },
+    "by_target": {
+      "incident": 8,
+      "alert": 6
+    },
+    "control_jobs": 6
+  },
+  "recovery": {
+    "ready_poll_ms": 5,
+    "restart_to_ready_ms": 23.95,
+    "first_serial_api_read_ms": 8.35,
+    "requests": 25,
+    "incidents": 4,
+    "decisions": 8,
+    "members": 16,
+    "timelines": 19,
+    "events": 38,
+    "identical_after_restart": true
+  },
+  "job_reduction_pct": 63.16
+}

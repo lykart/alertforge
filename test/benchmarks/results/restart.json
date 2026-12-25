@@ -1,0 +1,32 @@
+[
+  {
+    "profile": "am",
+    "acknowledged": 10000,
+    "recovered": 0
+  },
+  {
+    "profile": "shadow",
+    "acknowledged": 10000,
+    "recovered": 10000
+  },
+  {
+    "profile": "am",
+    "acknowledged": 10000,
+    "recovered": 0
+  },
+  {
+    "profile": "shadow",
+    "acknowledged": 10000,
+    "recovered": 10000
+  },
+  {
+    "profile": "am",
+    "acknowledged": 10000,
+    "recovered": 0
+  },
+  {
+    "profile": "shadow",
+    "acknowledged": 10000,
+    "recovered": 10000
+  }
+]

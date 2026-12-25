@@ -1,0 +1,12 @@
+AlertForge: {{ include "alertforge.image" . }}
+State: {{ include "alertforge.driver" . }}; replicas: {{ .Values.replicaCount }}
+Check the deployment:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "alertforge.name" . }}
+Forward the public listener:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "alertforge.name" . }} 9093:{{ .Values.service.ports.http.port }}
+{{- if .Values.service.ports.internal }}
+Ingest, probes and metrics use the internal Service port {{ .Values.service.ports.internal.port }}.
+{{- end }}
+{{- if eq (include "alertforge.driver" .) "sqlite" }}
+Keep one writer per SQLite volume.
+{{- end }}

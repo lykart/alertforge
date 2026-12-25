@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "alertforge.name" . }}
+  labels:
+    {{- include "alertforge.selector" . | nindent 4 }}
+data:
+  alertforge.yaml: |
+    {{- include "alertforge.config" . | nindent 4 }}
+  {{- range $name, $content := .Values.configFiles }}
+  {{ $name | quote }}: |
+    {{- $content | trimSuffix "\n" | nindent 4 }}
+  {{- end }}

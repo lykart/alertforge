@@ -1,0 +1,145 @@
+{{- $sqlite := eq (include "alertforge.driver" .) "sqlite" -}}
+{{- if and $sqlite (ne (int .Values.replicaCount) 1) -}}
+{{- fail "sqlite requires replicaCount=1" -}}
+{{- end -}}
+{{- if and (not $sqlite) .Values.persistence.existingClaim -}}
+{{- fail "postgres cannot use a SQLite claim" -}}
+{{- end -}}
+{{- $volumes := dict -}}
+{{- $paths := dict "/etc/alertforge" true "/data" true -}}
+{{- if .Values.existingSecret }}{{ $_ := set $paths "/run/secrets" true }}{{ end -}}
+{{- range .Values.extraVolumes -}}
+{{- if hasKey $volumes .name }}{{ fail "duplicate extraVolumes name" }}{{ end -}}
+{{- $_ := set $volumes .name true -}}
+{{- end -}}
+{{- range .Values.extraVolumeMounts -}}
+{{- if not (hasKey $volumes .name) }}{{ fail "extraVolumeMounts must reference extraVolumes" }}{{ end -}}
+{{- if hasKey $paths (clean .mountPath) }}{{ fail "duplicate or reserved volume mount path" }}{{ end -}}
+{{- $_ := set $paths (clean .mountPath) true -}}
+{{- end -}}
+{{- with .Values.service.ports.internal -}}
+{{- if or (eq .port $.Values.service.ports.http.port) (eq .targetPort $.Values.service.ports.http.targetPort) -}}
+{{- fail "http and internal ports must be distinct" -}}
+{{- end -}}
+{{- if ne $.Values.service.type "ClusterIP" -}}{{ fail "internal port requires a ClusterIP service" }}{{- end -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "alertforge.name" . }}
+  labels:
+    {{- include "alertforge.selector" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  {{- if $sqlite }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "alertforge.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "alertforge.selector" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum | quote }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- if or .Values.serviceAccount.create .Values.serviceAccount.name }}
+      serviceAccountName: {{ default (include "alertforge.name" .) .Values.serviceAccount.name | quote }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- range $field := list "nodeSelector" "affinity" "tolerations" }}
+      {{- with index $.Values $field }}
+      {{ $field }}:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- end }}
+      {{- if .Values.topologySpread.enabled }}
+      topologySpreadConstraints:
+        - maxSkew: {{ .Values.topologySpread.maxSkew }}
+          topologyKey: {{ .Values.topologySpread.topologyKey | quote }}
+          whenUnsatisfiable: {{ .Values.topologySpread.whenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              {{- include "alertforge.selector" . | nindent 14 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: alertforge
+          image: {{ include "alertforge.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - serve
+            - --config
+            - /etc/alertforge/alertforge.yaml
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            {{- range $name, $port := .Values.service.ports }}
+            - name: {{ $name }}
+              containerPort: {{ $port.targetPort }}
+            {{- end }}
+          {{- range $name, $path := dict "startupProbe" "/healthz" "readinessProbe" "/readyz" "livenessProbe" "/healthz" }}
+          {{ $name }}:
+            httpGet:
+              path: {{ include "alertforge.operationalPrefix" $ }}{{ $path }}
+              port: {{ include "alertforge.operationalPort" $ }}
+              scheme: {{ include "alertforge.operationalScheme" $ }}
+            {{- toYaml (index $.Values $name) | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/alertforge
+              readOnly: true
+            {{- if $sqlite }}
+            - name: data
+              mountPath: /data
+            {{- end }}
+            {{- if .Values.existingSecret }}
+            - name: credentials-secret
+              mountPath: /run/secrets
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: settings
+          configMap:
+            name: {{ include "alertforge.name" . }}
+        {{- if $sqlite }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default (include "alertforge.name" .) .Values.persistence.existingClaim | quote }}
+        {{- end }}
+        {{- if .Values.existingSecret }}
+        - name: credentials-secret
+          secret:
+            secretName: {{ .Values.existingSecret | quote }}
+            defaultMode: 0440
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}

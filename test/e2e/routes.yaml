@@ -1,0 +1,9 @@
+apiVersion: alertforge.io/v1alpha1
+kind: RoutingPolicy
+routes:
+  - name: lease
+    target: alert
+    match: 'labels["alertname"] == "LeaseBoundary"'
+    receiver: oncall
+    group_wait: 0s
+    group_interval: 1s

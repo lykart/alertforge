@@ -1,0 +1,5 @@
+{$SITE} {
+	@private path /metrics /-/reload
+	respond @private 404
+	reverse_proxy proxy:8080
+}

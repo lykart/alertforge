@@ -1,0 +1,90 @@
+route:
+  receiver: webhook
+
+receivers:
+  - name: discord
+    discord_configs:
+      - webhook_url: http://127.0.0.1:8080/discord
+  - name: email
+    email_configs:
+      - smarthost: 127.0.0.1:2525
+        require_tls: false
+        from: alerts@example.test
+        to: oncall@example.test
+  - name: incidentio
+    incidentio_configs:
+      - url: http://127.0.0.1:8080/incidentio
+        alert_source_token: demo
+  - name: jira
+    jira_configs:
+      - api_url: http://127.0.0.1:8080/jira/rest/api/2/
+        project: DEMO
+        issue_type: Task
+  - name: mattermost
+    mattermost_configs:
+      - webhook_url: http://127.0.0.1:8080/mattermost
+  - name: msteams
+    msteams_configs:
+      - webhook_url: http://127.0.0.1:8080/msteams
+  - name: msteamsv2
+    msteamsv2_configs:
+      - webhook_url: http://127.0.0.1:8080/msteamsv2
+  - name: opsgenie
+    opsgenie_configs:
+      - api_url: http://127.0.0.1:8080/opsgenie/
+        api_key: demo
+  - name: pagerduty
+    pagerduty_configs:
+      - url: http://127.0.0.1:8080/pagerduty
+        routing_key: demo
+  - name: pushover
+    pushover_configs:
+      - user_key: demo
+        token: demo
+        http_config:
+          proxy_url: http://127.0.0.1:8080
+  - name: rocketchat
+    rocketchat_configs:
+      - api_url: http://127.0.0.1:8080/rocketchat/
+        token_id: demo
+        token: demo
+        channel: '#alerts'
+  - name: slack
+    slack_configs:
+      - api_url: http://127.0.0.1:8080/slack
+        channel: '#alerts'
+  - name: sns
+    sns_configs:
+      - api_url: http://127.0.0.1:8080/sns
+        topic_arn: arn:aws:sns:us-east-1:123456789012:demo
+        sigv4:
+          region: us-east-1
+          access_key: demo
+          secret_key: demo
+  - name: telegram
+    telegram_configs:
+      - api_url: http://127.0.0.1:8080/telegram
+        bot_token: '123:demo'
+        chat_id: 123
+  - name: victorops
+    victorops_configs:
+      - api_url: http://127.0.0.1:8080/victorops/
+        api_key: demo
+        routing_key: oncall
+  - name: webex
+    webex_configs:
+      - api_url: http://127.0.0.1:8080/webex
+        room_id: demo
+        http_config:
+          authorization:
+            credentials: demo
+  - name: webhook
+    webhook_configs:
+      - url: http://127.0.0.1:8080/webhook
+  - name: wechat
+    wechat_configs:
+      - api_url: http://127.0.0.1:8080/wechat/
+        api_secret: demo
+        corp_id: demo
+        agent_id: '123'
+        to_user: oncall

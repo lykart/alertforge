@@ -1,0 +1,142 @@
+# Complete server configuration. Run from the repository or release root:
+# alertforge serve --config examples/alertforge.full.yaml
+# Active example: loopback, anonymous access, SQLite, shadow delivery.
+# Commented sections are alternatives. Replace conflicting keys, do not append them.
+apiVersion: alertforge.io/v1alpha1
+kind: Configuration
+
+server:
+  listen: "127.0.0.1:9093"     # Public HTTP listener; :9093 binds all interfaces.
+  alertmanager_ingest: false   # true: API v2 partial acceptance and HTTP 200.
+  resolve_timeout: 5m          # Lease when a firing alert has no endsAt.
+  matcher_mode: fallback       # fallback | classic | utf8-strict
+  # internal_listen: "127.0.0.1:9094"  # Move ingest, probes and metrics to plain HTTP.
+  # route_prefix: /monitor     # Public routes only; omit for root.
+  # cors_origin: 'https://console\.example\.test'  # Browser origin regex.
+  # tls:
+  #   cert_file: /run/tls/server.pem
+  #   key_file: /run/tls/server.key
+  #   client_ca_file: /run/tls/ca.pem  # Include only for mandatory mTLS.
+
+storage:
+  state:
+    driver: sqlite
+    path: data/alertforge-full.db  # One writer; separate from the minimal example.
+
+  # PostgreSQL 17+: replace state above. One DSN for all replicas and both stores.
+  # state:
+  #   driver: postgres
+  #   dsn_file: /run/secrets/postgres-dsn
+  #   auto_migrate: true       # Default. false requires a pre-migrated schema.
+
+  # Hybrid: keep SQLite state and add remote history below.
+  # history:
+  #   driver: postgres
+  #   dsn_file: /run/secrets/history-dsn
+  #   auto_migrate: true       # Runs in the export worker.
+  # max_buffer_bytes: 67108864 # SQLite export queue; 64 MiB by default.
+
+retention:
+  occurrence_days: 90          # Keep closed alert periods.
+  journal_days: 30             # Change history; cannot exceed occurrence_days.
+  annotation_sample_percent: 100  # 0..100; sample annotations in history.
+  redact_annotations: []       # Annotation keys to redact, e.g. [description].
+
+event_stale_after: 5m          # Stale threshold for event sources.
+
+# Policies are independent. Omit auth entirely to disable ingest, UI and reads.
+auth:
+  # default: {type: basic, users_file: /run/secrets/users.yaml}  # Fallback for non-admin groups.
+  ingest: {type: none, source_id: monitoring}  # Anonymous source ID.
+  api: {type: none}            # Read API, replay and policy simulations.
+  ui: {type: none}             # Browser access: none, basic or oidc.
+  metrics: {type: none}        # Prometheus scrape.
+  probes: {type: none}         # Health and readiness.
+
+  # Bearer example: replace ingest above. Give each source a unique token.
+  # ingest:
+  #   type: bearer
+  #   sources:
+  #     - id: monitoring
+  #       token_file: /run/secrets/ingest-token
+
+  # Admin groups are disabled unless set explicitly; they never inherit default.
+  # silences: {type: basic, users_file: /run/secrets/users.yaml}
+  # audit: {type: basic, users_file: /run/secrets/users.yaml}
+  # reload:
+  #   type: bearer
+  #   sources: [{id: deploy, token_file: /run/secrets/reload-token}]
+
+  # OIDC: replace both ui and api, and enable oidc and roles below.
+  # ui: {type: oidc, roles: [operators]}
+  # api: {type: oidc, roles: [operators]}
+  # silences: {type: oidc, roles: [operators]}
+  # audit: {type: oidc, roles: [operators]}
+
+# Legacy alternative to auth.ingest; never set both.
+# sources:
+#   - id: monitoring
+#     token_file: /run/secrets/ingest-token
+
+# oidc:
+#   issuer: https://identity.example.test/realms/monitoring
+#   client_id: alertforge
+#   client_secret_file: /run/secrets/oidc-secret
+#   redirect_url: https://alerts.example.test/auth/callback  # Include route_prefix if set.
+#   session_ttl: 1h            # 1m..24h; sessions are process-local.
+# roles:
+#   - name: operators
+#     subjects: [oidc:example-id, basic:operator, bearer:automation]
+#     groups: [oncall]         # OIDC group names.
+
+# Omit incidents to disable correlation. Policy files are separate YAML documents.
+incidents:
+  policy_file: examples/rules/correlation.yaml
+  min_members: 2               # Example threshold; default 1.
+  wait: 0s                     # Delay before opening.
+  stable_for: 0s               # Recovery delay before closing.
+  flap_window: 15m             # Omit both flap fields to disable detection.
+  flap_transitions: 4          # State transitions in the window.
+
+# Omit notifications to disable native routing and delivery.
+notifications:
+  mode: shadow                 # shadow: plan only | test: local sink | live: send.
+  policy_file: examples/production/kubernetes/routes.yaml
+  suppression_file: examples/rules/suppression.yaml  # Optional inhibition and schedules.
+  # Live only: provide receiver credentials before switching modes.
+  # receivers_file: examples/production/kubernetes/receivers.yaml
+  # external_url: https://alerts.example.test  # Public links in messages.
+  # min_interval: 1s           # Minimum spacing per receiver.
+  # receiver_intervals:
+  #   oncall: 2s               # Override by receiver name.
+
+# Companion: observe Alertmanager by polling, webhook or both.
+# companion:
+#   url: https://alertmanager.example.test
+#   token_file: /run/secrets/companion-token
+#   source_id: am-default      # Reserved am- prefix.
+#   interval: 30s
+#   webhook: true              # Uses the ingest policy.
+#   missing_snapshots: 3       # Omit both missing fields to disable inferred recovery.
+#   missing_grace: 2m
+
+# Gateway publishes to Alertmanager even in shadow mode. Select direct sources only.
+# gateway:
+#   url: https://alertmanager.example.test
+#   token_file: /run/secrets/gateway-token
+#   sources: [monitoring]
+#   alerts: true
+#   incidents: false           # Requires incident tracking and an incident route.
+#   interval: 30s
+#   lease: 2m                  # Default 4 x interval; minimum 3 x interval.
+
+# Gossip HA: independent SQLite files only. No hybrid, Companion or Gateway.
+# cluster:
+#   mode: gossip
+#   name: example
+#   node: node-a               # Unique per replica.
+#   bind: "0.0.0.0:9094"       # TCP and UDP; use a different port from HTTP.
+#   advertise: "192.0.2.10:9094"
+#   peers: ["192.0.2.11:9094", "192.0.2.12:9094"]
+#   key_file: /run/secrets/cluster-key  # Shared base64-encoded 32-byte key.
+#   peer_timeout: 5s

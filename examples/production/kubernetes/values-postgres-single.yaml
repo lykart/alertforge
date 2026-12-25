@@ -1,0 +1,6 @@
+# One process, one PostgreSQL 17+ database, no PVC or migration Job.
+replicaCount: 1
+existingSecret: af-runtime-v1
+config:
+  storage:
+    state: {driver: postgres, dsn_file: /run/secrets/postgres-dsn}

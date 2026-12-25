@@ -1,0 +1,13 @@
+apiVersion: alertforge.io/v1alpha1
+kind: Configuration
+server:
+  listen: "127.0.0.1:9093"
+storage:
+  state:
+    driver: sqlite
+    path: data/alertforge.db
+retention:
+  occurrence_days: 90
+  journal_days: 30
+  annotation_sample_percent: 100
+  redact_annotations: []

@@ -1,0 +1,49 @@
+{
+  "os": "Darwin",
+  "arch": "arm64",
+  "batch": 1000,
+  "samples": [
+    {
+      "renewals": 0,
+      "journal": 1000,
+      "allocated_bytes": 2625536,
+      "wal_bytes": 2719232
+    },
+    {
+      "renewals": 100000,
+      "journal": 1000,
+      "allocated_bytes": 2666496,
+      "wal_bytes": 4358992
+    },
+    {
+      "renewals": 500000,
+      "journal": 1000,
+      "allocated_bytes": 2666496,
+      "wal_bytes": 4358992
+    },
+    {
+      "renewals": 1000000,
+      "journal": 1000,
+      "allocated_bytes": 2666496,
+      "wal_bytes": 4358992
+    }
+  ],
+  "replay": {
+    "rows": 1000,
+    "changed": 500,
+    "cold_ms": 7.929,
+    "warm_ms": [
+      6.873,
+      6.165,
+      6.632,
+      6.658,
+      6.685,
+      6.628,
+      6.632,
+      6.172,
+      6.439,
+      6.544
+    ],
+    "median_ms": 6.63
+  }
+}

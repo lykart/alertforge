@@ -1,0 +1,91 @@
+# Standalone reference. Replace the image, hosts and external resource names.
+image:
+  repository: registry.example.test/monitoring/alertforge
+  tag: "build-001"
+  pullPolicy: IfNotPresent
+imagePullSecrets: [{name: registry-access}]
+replicaCount: 3
+existingSecret: af-runtime-v1
+config:
+  server:
+    alertmanager_ingest: true
+    route_prefix: /alerts
+  storage:
+    state:
+      driver: postgres
+      dsn_file: /run/secrets/postgres-dsn
+      auto_migrate: true
+  auth:
+    ui: {type: basic, users_file: /run/secrets/users.yaml}
+    api: {type: basic, users_file: /run/secrets/users.yaml}
+    ingest:
+      type: bearer
+      sources: [{id: monitoring, token_file: /run/secrets/ingest-token}]
+    metrics:
+      type: bearer
+      sources: [{id: scraper, token_file: /run/secrets/metrics-token}]
+    probes: {type: none}
+  notifications:
+    mode: shadow
+    policy_file: /etc/alertforge/routes.yaml
+configFiles:
+  routes.yaml: |
+    apiVersion: alertforge.io/v1alpha1
+    kind: RoutingPolicy
+    routes:
+      - name: alerts
+        target: alert
+        match: 'true'
+        receiver: oncall
+        group_by: [cluster, alertname]
+# SQLite only: replace storage.state and use a single replica without a PDB.
+# persistence: {size: 5Gi, storageClassName: standard, existingClaim: ""}
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+podAnnotations: {example.test/config-revision: "1"}
+podLabels: {component: monitoring}
+resources:
+  requests: {cpu: 250m, memory: 256Mi}
+  limits: {memory: 1Gi}
+nodeSelector: {kubernetes.io/os: linux}
+tolerations:
+  - {key: dedicated, operator: Equal, value: monitoring, effect: NoSchedule}
+affinity: {}
+topologySpread:
+  enabled: true
+  maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: ScheduleAnyway
+podDisruptionBudget: {enabled: true, minAvailable: 2}
+extraVolumes:
+  - name: database-ca
+    configMap: {name: database-ca}
+extraVolumeMounts:
+  - {name: database-ca, mountPath: /etc/database-ca, readOnly: true}
+service:
+  type: ClusterIP
+  annotations: {}
+  ports:
+    http: {port: 80, targetPort: 9093}
+    internal: {port: 9094, targetPort: 9094}
+ingress:
+  enabled: true
+  className: nginx
+  annotations: {}
+  hosts: [alerts.example.test]
+  tls:
+    - hosts: [alerts.example.test]
+      secretName: alerts-tls
+startupProbe: {periodSeconds: 2, timeoutSeconds: 1, failureThreshold: 60}
+readinessProbe: {periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 3}
+livenessProbe: {periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 3}
+metrics:
+  enabled: true
+  provider: auto
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {release: monitoring}
+  existingSecret: af-scrape-v1
+  secretKey: metrics-token

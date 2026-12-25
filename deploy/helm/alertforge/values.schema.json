@@ -1,0 +1,251 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "replicaCount", "service", "config", "persistence", "serviceAccount", "metrics", "topologySpread", "ingress", "podDisruptionBudget", "startupProbe", "readinessProbe", "livenessProbe"],
+  "properties": {
+    "global": {"type": "object"},
+    "fullnameOverride": {"type": "string", "maxLength": 63, "pattern": "^([a-z]([a-z0-9-]*[a-z0-9])?)?$"},
+    "image": {
+      "type": "object", "additionalProperties": false,
+      "required": ["repository", "pullPolicy"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string"},
+        "pullPolicy": {"enum": ["Never", "IfNotPresent", "Always"]}
+      }
+    },
+    "imagePullSecrets": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {"name": {"$ref": "#/definitions/name"}}}},
+    "replicaCount": {"$ref": "#/definitions/positive"},
+    "config": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "Configuration"},
+        "apiVersion": {"const": "alertforge.io/v1alpha1"},
+        "server": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "listen": {"type": "string"}, "internal_listen": {"type": "string"},
+            "tls": {
+              "type": "object", "additionalProperties": false, "required": ["cert_file", "key_file"],
+              "properties": {
+                "cert_file": {"$ref": "#/definitions/text"}, "key_file": {"$ref": "#/definitions/text"},
+                "client_ca_file": {"$ref": "#/definitions/text"}
+              }
+            },
+            "route_prefix": {"type": "string", "pattern": "^/([a-zA-Z0-9._~-]+(/[a-zA-Z0-9._~-]+)*)?$"},
+            "cors_origin": {"type": "string"}, "resolve_timeout": {"type": "string"},
+            "matcher_mode": {"enum": ["fallback", "classic", "utf8-strict"]},
+            "alertmanager_ingest": {"type": "boolean"}
+          }
+        },
+        "storage": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "state": {
+              "oneOf": [
+                {"$ref": "#/definitions/postgres"},
+                {
+                  "type": "object", "additionalProperties": false,
+                  "properties": {"driver": {"const": "sqlite"}, "path": {"type": "string", "pattern": "^/data/.+"}}
+                }
+              ]
+            },
+            "history": {"$ref": "#/definitions/postgres"},
+            "max_buffer_bytes": {"type": "integer", "minimum": 0}
+          },
+          "dependencies": {"max_buffer_bytes": ["history"]}
+        },
+        "auth": {
+          "type": "object", "additionalProperties": false,
+          "patternProperties": {
+            "^(default|ingest|api|silences|audit|reload|ui|metrics|probes)$": {"$ref": "#/definitions/policy"}
+          },
+          "properties": {
+            "ui": {"properties": {"type": {"enum": ["none", "basic", "oidc"]}}},
+            "probes": {"properties": {"type": {"const": "none"}}}
+          }
+        },
+        "roles": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["name"],
+          "properties": {
+            "name": {"$ref": "#/definitions/text"}, "subjects": {"$ref": "#/definitions/list"},
+            "groups": {"$ref": "#/definitions/list"}
+          }
+        }},
+        "oidc": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "issuer": {"type": "string"}, "client_id": {"type": "string"}, "client_secret_file": {"type": "string"},
+            "redirect_url": {"type": "string"}, "session_ttl": {"type": "string"}
+          }
+        },
+        "sources": {"$ref": "#/definitions/sources"},
+        "retention": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "occurrence_days": {"type": "integer", "minimum": 1, "maximum": 3650},
+            "journal_days": {"type": "integer", "minimum": 1, "maximum": 3650},
+            "annotation_sample_percent": {"type": "integer", "minimum": 0, "maximum": 100},
+            "redact_annotations": {"$ref": "#/definitions/list"}
+          }
+        },
+        "incidents": {
+          "type": "object", "additionalProperties": false, "required": ["policy_file"],
+          "properties": {
+            "policy_file": {"$ref": "#/definitions/text"}, "wait": {"type": "string"},
+            "stable_for": {"type": "string"}, "min_members": {"type": "integer"},
+            "flap_window": {"type": "string"}, "flap_transitions": {"type": "integer"}
+          },
+          "dependencies": {"flap_window": ["flap_transitions"], "flap_transitions": ["flap_window"]}
+        },
+        "notifications": {
+          "type": "object", "additionalProperties": false, "required": ["policy_file"],
+          "properties": {
+            "mode": {"enum": ["shadow", "test", "live"]}, "policy_file": {"$ref": "#/definitions/text"},
+            "suppression_file": {"type": "string"}, "receivers_file": {"$ref": "#/definitions/text"},
+            "external_url": {"type": "string"}, "min_interval": {"type": "string"},
+            "receiver_intervals": {"$ref": "#/definitions/strings"}
+          },
+          "if": {"required": ["mode"], "properties": {"mode": {"const": "live"}}},
+          "then": {"required": ["receivers_file"]},
+          "else": {"not": {"anyOf": [
+            {"required": ["receivers_file"]}, {"required": ["external_url"]},
+            {"required": ["min_interval"]}, {"required": ["receiver_intervals"]}
+          ]}}
+        },
+        "gateway": {
+          "type": "object", "additionalProperties": false, "required": ["url", "sources"],
+          "properties": {
+            "url": {"$ref": "#/definitions/text"}, "token_file": {"type": "string"},
+            "sources": {"$ref": "#/definitions/list"}, "alerts": {"type": "boolean"},
+            "incidents": {"type": "boolean"}, "interval": {"type": "string"}, "lease": {"type": "string"}
+          }
+        },
+        "companion": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "url": {"type": "string"}, "token_file": {"type": "string"}, "source_id": {"type": "string"},
+            "interval": {"type": "string"}, "webhook": {"type": "boolean"},
+            "missing_snapshots": {"type": "integer"}, "missing_grace": {"type": "string"}
+          }
+        },
+        "cluster": {
+          "type": "object", "additionalProperties": false, "required": ["mode", "name", "node", "bind", "key_file"],
+          "properties": {
+            "mode": {"const": "gossip"}, "name": {"type": "string"}, "node": {"type": "string"},
+            "bind": {"type": "string"}, "advertise": {"type": "string"}, "peers": {"$ref": "#/definitions/list"},
+            "key_file": {"$ref": "#/definitions/text"}, "peer_timeout": {"type": "string"}
+          }
+        },
+        "event_stale_after": {"type": "string"}
+      }
+    },
+    "configFiles": {
+      "type": "object", "additionalProperties": {"type": "string"},
+      "propertyNames": {"pattern": "^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$", "not": {"const": "alertforge.yaml"}}
+    },
+    "existingSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/name"}]},
+    "persistence": {
+      "type": "object", "additionalProperties": false, "required": ["size"],
+      "properties": {
+        "size": {"type": "string", "minLength": 1}, "storageClassName": {"type": "string"}, "existingClaim": {"type": "string"}
+      }
+    },
+    "serviceAccount": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"create": {"type": "boolean"}, "name": {"type": "string"}, "annotations": {"$ref": "#/definitions/strings"}}
+    },
+    "podAnnotations": {"allOf": [{"$ref": "#/definitions/strings"}, {"not": {"required": ["checksum/config"]}}]},
+    "podLabels": {"$ref": "#/definitions/labels"},
+    "resources": {"type": "object"},
+    "nodeSelector": {"$ref": "#/definitions/strings"},
+    "tolerations": {"type": "array", "items": {"type": "object"}},
+    "affinity": {"type": "object"},
+    "topologySpread": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"}, "maxSkew": {"$ref": "#/definitions/positive"},
+        "topologyKey": {"type": "string", "minLength": 1}, "whenUnsatisfiable": {"enum": ["DoNotSchedule", "ScheduleAnyway"]}
+      }
+    },
+    "podDisruptionBudget": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"enabled": {"type": "boolean"}, "minAvailable": {"$ref": "#/definitions/positive"}}
+    },
+    "extraVolumes": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {"name": {"$ref": "#/definitions/volumeName"}}}},
+    "extraVolumeMounts": {"type": "array", "items": {"type": "object", "required": ["name", "mountPath"], "properties": {"name": {"$ref": "#/definitions/volumeName"}, "mountPath": {"type": "string", "pattern": "^/"}}}},
+    "service": {
+      "type": "object", "additionalProperties": false, "required": ["type", "ports"],
+      "properties": {
+        "type": {"enum": ["ClusterIP", "NodePort", "LoadBalancer"]},
+        "annotations": {"$ref": "#/definitions/strings"},
+        "ports": {
+          "type": "object", "additionalProperties": false, "required": ["http"],
+          "properties": {"http": {"$ref": "#/definitions/port"}, "internal": {"$ref": "#/definitions/port"}}
+        }
+      }
+    },
+    "ingress": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"}, "className": {"type": "string"}, "annotations": {"$ref": "#/definitions/strings"},
+        "hosts": {"$ref": "#/definitions/hosts"},
+        "tls": {"type": "array", "items": {"type": "object", "required": ["hosts", "secretName"], "properties": {"hosts": {"$ref": "#/definitions/hosts"}, "secretName": {"$ref": "#/definitions/name"}}}}
+      }
+    },
+    "startupProbe": {"$ref": "#/definitions/probe"},
+    "readinessProbe": {"$ref": "#/definitions/probe"},
+    "livenessProbe": {"$ref": "#/definitions/probe"},
+    "metrics": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"}, "provider": {"enum": ["auto", "prometheus", "victoriametrics"]},
+        "interval": {"type": "string"}, "scrapeTimeout": {"type": "string"},
+        "labels": {"$ref": "#/definitions/labels"}, "existingSecret": {"type": "string"}, "secretKey": {"type": "string", "minLength": 1}
+      }
+    }
+  },
+  "definitions": {
+    "text": {"type": "string", "minLength": 1},
+    "list": {"type": "array", "items": {"type": "string"}},
+    "sources": {"type": "array", "minItems": 1, "items": {
+      "type": "object", "additionalProperties": false, "required": ["id", "token_file"],
+      "properties": {"id": {"$ref": "#/definitions/text"}, "token_file": {"$ref": "#/definitions/text"}}
+    }},
+    "policy": {
+      "type": "object", "additionalProperties": false, "required": ["type"],
+      "properties": {
+        "type": {"enum": ["none", "basic", "bearer", "oidc"]},
+        "users_file": {"$ref": "#/definitions/text"}, "source_id": {"type": "string"},
+        "sources": {"$ref": "#/definitions/sources"}, "roles": {"$ref": "#/definitions/list"}
+      },
+      "allOf": [
+        {"if": {"properties": {"type": {"const": "basic"}}}, "then": {"required": ["users_file"]}, "else": {"not": {"required": ["users_file"]}}},
+        {"if": {"properties": {"type": {"const": "bearer"}}}, "then": {"required": ["sources"]}, "else": {"not": {"required": ["sources"]}}},
+        {"if": {"properties": {"type": {"const": "oidc"}}}, "then": {"required": ["roles"], "properties": {"roles": {"minItems": 1}}}}
+      ]
+    },
+    "positive": {"type": "integer", "minimum": 1},
+    "strings": {"type": "object", "additionalProperties": {"type": "string"}},
+    "labels": {"allOf": [{"$ref": "#/definitions/strings"}, {"propertyNames": {"not": {"enum": ["app.kubernetes.io/name", "app.kubernetes.io/instance"]}}}]},
+    "name": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"},
+    "volumeName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63, "not": {"enum": ["data", "settings", "credentials-secret"]}},
+    "hosts": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "postgres": {
+      "type": "object", "additionalProperties": false, "required": ["driver", "dsn_file"],
+      "properties": {"driver": {"const": "postgres"}, "dsn_file": {"type": "string", "pattern": "^/.+"}, "auto_migrate": {"type": "boolean"}}
+    },
+    "port": {
+      "type": "object", "additionalProperties": false, "required": ["port", "targetPort"],
+      "properties": {"port": {"type": "integer", "minimum": 1, "maximum": 65535}, "targetPort": {"type": "integer", "minimum": 1, "maximum": 65535}}
+    },
+    "probe": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "initialDelaySeconds": {"type": "integer", "minimum": 0}, "timeoutSeconds": {"$ref": "#/definitions/positive"},
+        "periodSeconds": {"$ref": "#/definitions/positive"}, "failureThreshold": {"$ref": "#/definitions/positive"}
+      }
+    }
+  }
+}

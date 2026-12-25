@@ -1,0 +1,52 @@
+---
+const strands = Array.from({ length: 34 }, (_, i) => {
+  const y = i * 10;
+  return `M-10 ${y} C180 ${y + 32} 150 ${425 - y * .65} 314 ${340 - y * .24} S435 ${432 + y * .2} 520 520`;
+});
+---
+<svg viewBox="0 0 1440 520" preserveAspectRatio="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="wire" x2="0" y2="1">
+      <stop stop-color="#ffb466" />
+      <stop offset=".64" stop-color="#e6522c" />
+      <stop offset="1" stop-color="#ffbb91" />
+    </linearGradient>
+    <g id="bundle">
+      {strands.map((d, i) => (
+        <path d={d} fill="none" stroke="url(#wire)" stroke-width=".95"
+          opacity={i % 8 === 0 ? .98 : .44} />
+      ))}
+      {[0, 8, 16, 24, 32].map((i, j) => (
+        <path d={strands[i]} fill="none" stroke="#e6522c" stroke-width="7"
+          stroke-linecap="round" stroke-dasharray=".1 999" pathLength="1000"
+          style={`--start:${-100 - (j * 179) % 500}`} />
+      ))}
+    </g>
+  </defs>
+  <use href="#bundle" />
+  <use href="#bundle" transform="translate(1440 0) scale(-1 1)" />
+</svg>
+<style>
+  svg {
+    position: absolute;
+    inset: 30px 0 auto;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: -1;
+  }
+  path[style] { stroke-dashoffset: var(--start); }
+  @media (prefers-reduced-motion: no-preference) {
+    path[style] { animation: pulse 2.4s cubic-bezier(.15,.55,.3,1) both; }
+    @keyframes pulse { from { stroke-dashoffset: 0; } }
+  }
+  @media (max-width: 1320px) {
+    svg { width: 125%; left: -12.5%; top: 10%; }
+  }
+  @media (max-width: 1000px) {
+    svg { width: 143%; left: -21.5%; top: 26%; height: 85%; }
+  }
+  @media (max-width: 680px) {
+    svg { width: 155%; left: -27.5%; top: 53%; height: 61%; }
+  }
+</style>

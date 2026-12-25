@@ -1,0 +1,18 @@
+# Common access settings. Combine with one storage profile and optional delivery overlays.
+existingSecret: af-runtime-v1
+config:
+  server:
+    alertmanager_ingest: true
+  auth:
+    ui: {type: basic, users_file: /run/secrets/users.yaml}
+    api: {type: basic, users_file: /run/secrets/users.yaml}
+    ingest:
+      type: bearer
+      sources: [{id: monitoring, token_file: /run/secrets/ingest-token}]
+    metrics:
+      type: bearer
+      sources: [{id: scraper, token_file: /run/secrets/metrics-token}]
+    probes: {type: none}
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {memory: 512Mi}

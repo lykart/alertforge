@@ -1,0 +1,6 @@
+apiVersion: alertforge.io/v1alpha1
+kind: Configuration
+server:
+  listen: "127.0.0.1:9093"
+auth:
+  default: {type: none}  # Local trial only. Configure access before exposing the listener.

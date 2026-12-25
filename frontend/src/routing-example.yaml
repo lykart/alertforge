@@ -1,0 +1,26 @@
+apiVersion: alertforge.io/v1alpha1
+kind: RoutingPolicy
+routes:
+  - name: critical
+    target: alert
+    match: '"severity" in labels && labels["severity"] == "critical"'
+    receiver: oncall
+    bypass: true
+    group_by: [environment, cluster, instance]
+    group_wait: 0s
+    repeat_interval: 1h
+  - name: incidents
+    target: incident
+    match: 'true'
+    receiver: operations
+    group_by: [environment, cluster, instance]
+    group_wait: 10s
+    escalations:
+      - {after: 5m, receiver: duty-lead}
+  - name: remaining
+    target: alert
+    match: 'true'
+    receiver: triage
+    group_by: [environment, cluster]
+    group_wait: 30s
+    group_interval: 2m

@@ -1,0 +1,256 @@
+---
+import '../site.css';
+import Signals from '../Signals.astro';
+import mark from '../../../frontend/public/mark.svg?url';
+import overview from '../../../docs/images/overview.png';
+import incidents from '../../../docs/images/incidents.png';
+import replay from '../../../docs/images/replay.png';
+import comparison from '../../../docs/images/comparison.png';
+import correlation from '../../../docs/images/correlation.png';
+import routing from '../../../docs/images/routing.png';
+
+export function getStaticPaths() {
+  return [{ params: { lang: undefined } }, { params: { lang: 'ru' } }];
+}
+
+const lang = Astro.params.lang ?? 'en';
+const t = (en: string, ru: string) => lang === 'ru' ? ru : en;
+const base = import.meta.env.BASE_URL;
+const repo = 'https://github.com/lykart/alertforge';
+const docs = `${repo}/blob/main/docs`;
+const install = `${docs}/guides/install.md`;
+const start = t('Get started', 'Начать');
+const description = t(
+  'AlertForge groups Prometheus alerts into incidents and lets you test routing rules against recorded history before you page anyone.',
+  'AlertForge объединяет алерты Prometheus в инциденты и позволяет проверить правила маршрутизации на истории без отправки уведомлений.',
+);
+const nav = [
+  ['#features', t('Features', 'Возможности')],
+  ['#compare', t('Comparison', 'Сравнение')],
+  ['#benchmarks', t('Benchmarks', 'Тесты')],
+  ['#ha', 'HA'],
+  ['#migration', t('Migration', 'Миграция')],
+];
+const views = [
+  [overview, t('Overview', 'Обзор'), t('Track active alerts and inspect the history of each occurrence, from the first observation to resolution.', 'Следите за активными алертами и изучайте историю каждого срабатывания от первого сигнала до закрытия.')],
+  [incidents, t('Incidents', 'Инциденты'), t('Group related alerts with correlation rules. Inspect which alerts opened an incident and why it recovered.', 'Объединяйте алерты по правилам корреляции. Узнайте, какие алерты открыли инцидент и почему он закрылся.')],
+  [replay, t('Replay', 'Воспроизведение'), t('Step through seven recorded transitions in one region, then reuse the same filters to compare CEL rules.', 'Пройдите семь изменений в одном регионе и сравните правила CEL с теми же фильтрами.')],
+  [comparison, t('Rule comparison', 'Сравнение правил'), t('Edit a copy of the active policy and see which receivers would gain or lose alerts before sending a single message.', 'Измените копию действующей политики и проверьте, какие алерты добавятся или исчезнут у получателей, без отправки сообщений.')],
+  [correlation, t('Correlation', 'Корреляция'), t('See why three alerts belong to the same payments group and open the related incident.', 'Узнайте, почему три алерта сервиса платежей попали в одну группу, и откройте связанный инцидент.')],
+  [routing, t('Routing', 'Маршрутизация'), t('Inspect receivers, timers and escalations. Trace the active routes to see when each notification would be due.', 'Изучите получателей, таймеры и эскалации. Трассировка покажет, когда действующие маршруты запланировали бы отправку.')],
+] as const;
+const rows = [
+  [t('Active alerts', 'Активные алерты'), t('Persisted in SQLite or PostgreSQL', 'Хранятся в SQLite или PostgreSQL'), t('In memory, refreshed by senders', 'В памяти, обновляются отправителями')],
+  [t('Routing', 'Маршрутизация'), t('CEL policies or imported route trees', 'Правила CEL или импортированные деревья маршрутов'), t('YAML route tree', 'Дерево маршрутов в YAML')],
+  [t('Delivery', 'Доставка'), t('Opt-in, using all 18 upstream receiver types', 'Включается отдельно, все 18 типов получателей Alertmanager'), t('18 built-in receiver types', '18 встроенных типов получателей')],
+  [t('Clustering', 'Кластеризация'), t('Shared PostgreSQL or SQLite with gossip', 'Общий PostgreSQL или SQLite с gossip'), t('Gossip for silences and the notification log', 'Gossip для заглушек и журнала уведомлений')],
+];
+---
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <script is:inline>
+      try {
+        const theme = localStorage.getItem('alertforge.website.theme');
+        if (theme === 'light' || theme === 'dark') document.documentElement.style.colorScheme = theme;
+      } catch {}
+    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{t('AlertForge — Alert management with a memory', 'AlertForge — Управление алертами с сохранением истории')}</title>
+    <meta name="description" content={description} />
+    <link rel="icon" href={mark} />
+    <link rel="alternate" hreflang="en" href={base} />
+    <link rel="alternate" hreflang="ru" href={`${base}ru/`} />
+  </head>
+  <body id="top">
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="#top"><img src={mark} width="36" height="36" alt="" />AlertForge</a>
+        <nav id="nav">
+          {nav.map(([href, text]) => <a href={href}>{text}</a>)}
+          <a href={`${repo}/tree/main/docs`}>{t('Docs', 'Документация')} ↗</a>
+        </nav>
+        <div class="theme">
+          <button id="theme-toggle" aria-label={t('Theme', 'Тема')} aria-expanded="false" aria-controls="theme-options">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <defs>
+                <g id="system"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></g>
+                <g id="light"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></g>
+                <path id="dark" d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/>
+              </defs>
+              <use href="#system"/>
+            </svg>
+          </button>
+          <div id="theme-options" role="group" aria-labelledby="theme-toggle" hidden>
+            {Object.entries({system: t('System', 'Системная'), light: t('Light', 'Светлая'), dark: t('Dark', 'Тёмная')}).map(([value, name]) => (
+              <button value={value} aria-pressed={value === 'system'}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><use href={`#${value}`}/></svg>
+                {name}
+                <svg class="check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 10-10"/></svg>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div class="languages">
+          <a href={base} lang="en" hreflang="en" aria-current={lang === 'en' && 'page'}>EN</a>
+          <a href={`${base}ru/`} lang="ru" hreflang="ru" aria-current={lang === 'ru' && 'page'}>RU</a>
+        </div>
+        <button id="menu" aria-expanded="false" aria-controls="nav" aria-label={t('Menu', 'Меню')}>
+          <svg width="24" height="24" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M2 8h20M2 16h20"/></svg>
+        </button>
+      </div>
+    </header>
+    <main>
+      <section class="intro">
+        <Signals />
+        <span class="preview">v0.1.0-rc.1</span>
+        <h1>{t('Alert management', 'Управление алертами')}<br />{t('with a memory.', 'с историей.')}</h1>
+        <p>{description}</p>
+        <div class="actions">
+          <a class="primary" href={install}>{start}
+            <svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 10h15m-6-6 6 6-6 6"/></svg>
+          </a>
+          <a href={`${base}demo/?lang=${lang}`}>{t('Try the demo', 'Попробовать демо')}</a>
+          <a class="github" href={repo}>
+            <svg viewBox="0 0 16 16" width="21" height="21" fill="currentColor" aria-hidden="true">
+              <path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.49c-2.23.49-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.72-.5.06-.49.06-.49.8.06 1.22.83 1.22.83.71 1.22 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.65-.89-3.65-3.96 0-.88.31-1.59.82-2.15-.08-.2-.35-1.02.08-2.12 0 0 .67-.21 2.2.82A7.66 7.66 0 0 1 8 3.73c.68 0 1.36.09 2 .27 1.53-1.03 2.2-.82 2.2-.82.43 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.08-1.88 3.75-3.66 3.95.29.25.54.73.54 1.48v2.33c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/>
+            </svg>GitHub
+          </a>
+        </div>
+      </section>
+      <section id="features" class="wrap" aria-label={nav[0][1]}>
+        <div class="views">
+          {views.map(([, name], i) => (
+            <button aria-pressed={i === 0 ? 'true' : 'false'} aria-controls={`view-${i}`}>{name}</button>
+          ))}
+        </div>
+        <div class="screen">
+          {views.map(([image, name], i) => (
+            <a href={image.src} hidden={i !== 0} id={`view-${i}`} aria-label={`${t('Enlarge', 'Увеличить')}: ${name}`}>
+              <img src={image.src} width={image.width} height={image.height} alt={`AlertForge: ${name}`} loading={i ? 'lazy' : 'eager'} />
+            </a>
+          ))}
+        </div>
+        <div class="captions" aria-live="polite">
+          {views.map(([, , text], i) => <p hidden={i !== 0}>{text}</p>)}
+        </div>
+      </section>
+      <section id="compare" class="wrap block">
+        <h2>{t('How it compares to Alertmanager', 'Сравнение с Alertmanager')}</h2>
+        <p>{t('AlertForge targets the stable API v2 and management endpoints. Full compatibility is still under test.', 'Цель AlertForge — поддержка стабильного API v2 и служебных эндпоинтов. Проверка совместимости ещё идёт.')}</p>
+        <table>
+          <thead><tr><th></th><th>AlertForge</th><th>Alertmanager v0.35.1</th></tr></thead>
+          <tbody>{rows.map(([label, af, am]) => <tr><th scope="row">{label}</th><td>{af}</td><td>{am}</td></tr>)}</tbody>
+        </table>
+        <a class="link" href={`${docs}/reference/alertmanager-compatibility.md`}>{t('Compatibility matrix', 'Матрица совместимости')} ↗</a>
+      </section>
+      <section id="benchmarks">
+        <div class="wrap block">
+          <h2>{t('What survives a restart?', 'Что остаётся после перезапуска?')}</h2>
+          <p>{t('After SIGKILL and restart, we queried the API before any sender could refresh the alerts. All three standalone trials gave the same result.', 'После SIGKILL и перезапуска в тесте запрашивали API до повторной отправки алертов. Результат совпал во всех трёх запусках с одним экземпляром.')}</p>
+          <div class="recovery">
+            <div><strong>10 000 / 10 000</strong>AlertForge · SQLite · 594d8b9</div>
+            <div><strong>0 / 10 000</strong>Alertmanager v0.35.1</div>
+          </div>
+          <p>{t('Alertmanager relies on senders to refresh active alerts. This measures visibility before a resend, not permanent loss, disk failure or notification delivery.', 'Alertmanager ожидает обновлений от отправителей. Тест измеряет видимость до повторной отправки, а не безвозвратную потерю, отказ диска или доставку уведомлений.')}</p>
+          <h3>{t('One million renewals, no extra journal entries', 'Миллион продлений без новых записей в журнале')}</h3>
+          <p>{t('We extended the deadlines of 1,000 active alerts 1,000 times each. SQLite retained all the latest deadlines and exactly 1,000 opening events. Replay compares rules against those events, not every heartbeat.', 'Мы 1 000 раз продлили каждый из 1 000 активных алертов. В SQLite сохранились все новые сроки действия, а в журнале осталось ровно 1 000 открытий. При повторном анализе правила проверяются по этим событиям, а не по каждому продлению.')}</p>
+          <h3>{t('19 alerts, 7 planned notifications', '19 алертов, 7 запланированных уведомлений')}</h3>
+          <p>{t('In a synthetic shadow test, four workers each reported four symptoms. Correlation grouped them into four incidents and kept three unrelated alerts separate. Including closures, the plan went from 38 jobs to 14. No messages were sent.', 'В синтетическом тесте каждый из четырёх узлов сообщил о четырёх проблемах. Корреляция объединила их в четыре инцидента, а три одиночных алерта оставила отдельно. С учётом закрытий число заданий сократилось с 38 до 14. В режиме shadow сообщения не отправлялись.')}</p>
+          <a class="link" href={`${repo}/tree/main/test/benchmarks`}>{t('Trials and raw data', 'Замеры и исходные данные')} ↗</a>
+          <a class="link" href={`${docs}/benchmarks/performance.md`}>{t('SQLite baseline', 'Базовый тест SQLite')} ↗</a>
+        </div>
+      </section>
+      <section class="wrap block split" id="ha">
+        <h2>{t('High availability', 'Работа при сбоях')}</h2>
+        <div>
+          <h3>{t('Shared PostgreSQL', 'Общий PostgreSQL')}</h3>
+          <p>{t('Use one writable database for state and history. Replicas elect a worker. You manage database failover.', 'Храните состояние и историю в одной базе с записью на один узел. Реплики выбирают исполнителя задач. Переключение базы при отказе настраиваете вы.')}</p>
+          <h3>{t('Autonomous SQLite replicas', 'Независимые реплики SQLite')}</h3>
+          <p>{t('Each node keeps its own database and can send without a quorum. Encrypted gossip coordinates peers. Network partitions can lead to duplicate notifications.', 'У каждого узла своя база. Узлы обмениваются данными по зашифрованному протоколу gossip и могут отправлять уведомления без кворума. При разделении сети возможны дубли.')}</p>
+          <a class="link" href={`${repo}/tree/main/examples/production`}>{t('Production examples', 'Примеры развёртывания')} ↗</a>
+        </div>
+      </section>
+      <section class="wrap block split" id="migration">
+        <h2>{t('Moving from Alertmanager?', 'Переходите с Alertmanager?')}</h2>
+        <div>
+          <p>{t('Import your YAML offline. Keep the route tree and generate separate shadow and live configurations. Protect the output directory: it contains receiver credentials.', 'Импортируйте YAML локально. Импорт сохранит дерево маршрутов и создаст отдельные конфигурации для теневого и рабочего режимов. Ограничьте доступ к каталогу: там будут учётные данные получателей.')}</p>
+          <p>{t('Start in shadow mode. Compare routing decisions and test delivery with a local receiver before switching traffic. Live silences are not imported.', 'Начните с теневого режима. Сравните решения о маршрутизации и проверьте доставку на локальном получателе до переключения трафика. Действующие заглушки не импортируются.')}</p>
+          <a class="link" href={`${docs}/guides/import.md`}>{t('Migration guide', 'Инструкция по миграции')} ↗</a>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap bar">
+      <a class="brand" href="#top"><img src={mark} width="32" height="32" alt="" />AlertForge</a>
+      <a href={`${repo}/blob/main/LICENSE`}>Apache 2.0</a>
+      <a href={repo}>GitHub</a>
+      <a class="primary" href={install}>{start}</a>
+    </footer>
+    <script>
+      const theme = document.querySelector<HTMLElement>('.theme')!;
+      const trigger = theme.querySelector<HTMLButtonElement>('#theme-toggle')!;
+      const options = theme.querySelector<HTMLElement>('#theme-options')!;
+      const choices = [...options.querySelectorAll('button')];
+      function selectTheme(value: string) {
+        document.documentElement.style.colorScheme = value === 'system' ? '' : value;
+        trigger.querySelector('use')!.setAttribute('href', `#${value}`);
+        choices.forEach(button => button.setAttribute('aria-pressed', String(button.value === value)));
+      }
+      function showThemes(open: boolean) {
+        options.hidden = !open;
+        trigger.setAttribute('aria-expanded', String(open));
+        if (open) toggle(false);
+      }
+      selectTheme(document.documentElement.style.colorScheme || 'system');
+      trigger.addEventListener('click', () => showThemes(options.hidden));
+      choices.forEach(button => button.addEventListener('click', () => {
+        selectTheme(button.value);
+        try { localStorage.setItem('alertforge.website.theme', button.value); } catch {}
+        showThemes(false);
+        trigger.focus();
+      }));
+      theme.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+          showThemes(false);
+          trigger.focus();
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          showThemes(true);
+          const index = choices.findIndex(button => button === document.activeElement);
+          const next = index < 0 ? choices.findIndex(button => button.ariaPressed === 'true')
+            : (index + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length;
+          choices[next].focus();
+        }
+      });
+      for (const event of ['pointerdown', 'focusin']) {
+        document.addEventListener(event, e => {
+          if (!options.hidden && !theme.contains(e.target as Node)) showThemes(false);
+        });
+      }
+      const menu = document.querySelector('#menu')!;
+      const nav = document.querySelector('#nav')!;
+      function toggle(open: boolean) {
+        menu.setAttribute('aria-expanded', String(open));
+        nav.classList.toggle('open', open);
+      }
+      menu.addEventListener('click', () => toggle(!nav.classList.contains('open')));
+      nav.addEventListener('click', () => toggle(false));
+      document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && nav.classList.contains('open')) {
+          toggle(false);
+          (menu as HTMLButtonElement).focus();
+        }
+      });
+      const buttons = document.querySelectorAll<HTMLButtonElement>('.views button');
+      const captions = document.querySelectorAll<HTMLElement>('.captions p');
+      buttons.forEach(button => button.addEventListener('click', () => {
+        buttons.forEach((item, index) => {
+          item.setAttribute('aria-pressed', String(item === button));
+          document.getElementById(item.getAttribute('aria-controls')!)!.hidden = item !== button;
+          captions[index].hidden = item !== button;
+        });
+      }));
+    </script>
+  </body>
+</html>

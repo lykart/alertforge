@@ -1,0 +1,388 @@
+version: '3'
+
+tasks:
+  default:
+    cmds:
+      - task --list
+    silent: true
+
+  frontend:install:
+    dir: frontend
+    sources: [package.json, package-lock.json]
+    generates: [node_modules/.package-lock.json]
+    cmds:
+      - npm ci
+
+  website:install:
+    dir: website
+    sources: [package.json, package-lock.json]
+    generates: [node_modules/.package-lock.json]
+    cmds:
+      - npm ci
+
+  website:demo:
+    desc: Build the static browser demo with the Go simulation engine
+    deps: [frontend:install]
+    cmds:
+      - npm --prefix frontend run build -- --mode demo --outDir ../website/public/demo --emptyOutDir
+      - bash scripts/build-demo.sh
+
+  website:build:
+    desc: Build the static project website for GitHub Pages
+    deps: [website:install, website:demo]
+    dir: website
+    cmds:
+      - npm run build
+
+  website:dev:
+    desc: Preview the project website locally
+    deps: [website:install, website:demo]
+    dir: website
+    cmds:
+      - npm run dev
+
+  frontend:build:
+    desc: Build and stage the embedded web interface
+    deps: [frontend:install]
+    dir: frontend
+    cmds:
+      - npm run build
+      - rm -rf ../backend/internal/httpapi/web/dist
+      - cp -R dist ../backend/internal/httpapi/web/dist
+
+  build:
+    deps: [frontend:build]
+    desc: Build the local binary
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - go -C backend build -trimpath -o ../bin/alertforge ./cmd/alertforge
+
+  validate:
+    deps: [build]
+    desc: Validate the local and container configurations
+    cmds:
+      - for config in alertforge.yaml examples/alertforge.full.yaml examples/postgres.yaml examples/hybrid.yaml deploy/compose/configs/container.yaml deploy/compose/configs/dev.yaml deploy/compose/configs/monitoring.yaml; do bin/alertforge validate --config "$config" || exit 1; done
+      - bin/alertforge check-rules --rules examples/rules/baseline.yaml
+      - bin/alertforge check-rules --rules examples/rules/candidate.yaml --fixtures examples/rules/tests.yaml
+      - bin/alertforge correlate --policy examples/rules/correlation.yaml --check
+      - bin/alertforge trace-routes --policy frontend/src/routing-example.yaml --check
+
+  generate:
+    desc: Regenerate SQL bindings and the TypeScript API contract
+    deps: [frontend:install]
+    cmds:
+      - sqlc generate -f backend/sqlc.yaml
+      - npm --prefix frontend run generate
+
+  serve:
+    desc: Build and run the HTTP server
+    cmds:
+      - task: build
+      - bin/alertforge serve {{.CLI_ARGS}}
+
+  fmt:
+    dir: backend
+    desc: Format Go sources
+    cmds:
+      - go fmt ./...
+
+  lint:
+    dir: backend
+    desc: Check formatting, module files and Go code
+    cmds:
+      - test -z "$(gofmt -l cmd internal)"
+      - go mod tidy -diff
+      - go vet ./...
+      - go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./...
+
+  test:
+    dir: backend
+    desc: Run tests with the race detector
+    cmds:
+      - go test -race ./...
+
+  check:
+    desc: Run the local CI checks
+    cmds:
+      - task: lint
+      - task: test
+      - task: validate
+
+  test:security:
+    desc: Check Go sources, the built binary and npm lockfiles against advisory databases
+    deps: [build]
+    cmds:
+      - task: test:security:built
+
+  test:security:built:
+    preconditions:
+      - test -x bin/alertforge
+    vars:
+      GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.11.0
+    cmds:
+      - go -C backend run {{.GOVULNCHECK}} ./...
+      - go -C backend run {{.GOVULNCHECK}} -mode=binary ../bin/alertforge
+      - npm --prefix frontend audit --package-lock-only
+      - npm --prefix test/ui audit --package-lock-only
+      - npm --prefix website audit --package-lock-only
+
+  dev:
+    desc: Start a disposable SQLite server and the Vite development proxy
+    cmds:
+      - docker compose --project-directory . -p alertforge-ui -f deploy/compose/dev.yaml up --build
+
+  image:
+    desc: Build the local container image
+    cmds:
+      - docker compose build
+
+  restore-test:
+    desc: Restore isolated SQLite, PostgreSQL and hybrid backups
+    cmds:
+      - task: build
+      - python3 scripts/restore-test.py
+
+  measure:
+    desc: Measure an isolated SQLite workload
+    cmds:
+      - task: build
+      - python3 scripts/measure.py
+
+  up:
+    desc: Build and start AlertForge with Docker Compose
+    cmds:
+      - docker compose up --build -d
+
+  up:postgres:
+    desc: Start with PostgreSQL state and history
+    cmds:
+      - task: start-db
+        vars: {PROFILE: postgres}
+
+  up:hybrid:
+    desc: Start with SQLite state and PostgreSQL history
+    cmds:
+      - task: start-db
+        vars: {PROFILE: hybrid}
+
+  up:monitoring:
+    desc: Start VMAlert, VictoriaMetrics and hybrid AlertForge
+    env:
+      COMPOSE_FILE: compose.yaml:deploy/compose/monitoring.yaml
+      COMPOSE_PROFILES: monitoring
+    vars:
+      TOKENS: data/dev-token data/dev-reader-token
+    cmds: &monitoring-start
+      - |
+        mkdir -p -m 0700 data
+        for file in {{.TOKENS}}; do
+          if [ ! -e "$file" ]; then
+            openssl rand -hex -out "$file" 32
+            chmod 0644 "$file"
+          fi
+        done
+      - docker compose up -d --wait postgres
+      - docker compose build
+      - docker compose up -d
+
+  up:grafana:
+    desc: Start a separate local Grafana, Infinity and VMAlert demo
+    env:
+      COMPOSE_FILE: compose.yaml:deploy/compose/monitoring.yaml:deploy/compose/grafana.yaml
+      COMPOSE_PROFILES: monitoring
+      COMPOSE_PROJECT_NAME: alertforge-grafana
+      ALERTFORGE_PORT: '29093'
+    vars:
+      TOKENS: data/grafana-ingest-token data/grafana-reader-token
+    cmds: *monitoring-start
+
+  down:grafana:
+    desc: Stop the Grafana demo, keeping history
+    cmds:
+      - docker compose -p alertforge-grafana -f compose.yaml -f deploy/compose/monitoring.yaml -f deploy/compose/grafana.yaml --profile monitoring down
+
+  start-db:
+    internal: true
+    env:
+      ALERTFORGE_PROFILE: '{{.PROFILE}}'
+    cmds:
+      - docker compose up -d --wait postgres
+      - docker compose build alertforge
+      - docker compose up -d alertforge
+
+  chromium:
+    internal: true
+    cmds:
+      - npm --prefix test/ui ci
+      - test/ui/node_modules/.bin/playwright install chromium --only-shell
+
+  test:grafana:
+    desc: Check the running Grafana demo in Chromium after task up:grafana
+    deps: [chromium]
+    cmds:
+      - node test/ui/grafana.js
+
+  test:grafana-am:
+    desc: Exercise the built-in Grafana Alertmanager source in disposable Docker after task build
+    deps: [chromium]
+    cmds:
+      - node test/grafana-am/run.mjs
+
+  test:ui:
+    desc: Exercise the built binary in headless Chromium after task build
+    deps: [chromium]
+    cmds:
+      - node test/ui/smoke.js
+
+  test:demo:
+    desc: Exercise the built static demo under a Pages prefix after task website:build
+    deps: [chromium]
+    cmds:
+      - node test/ui/demo.js
+
+  test:web:
+    desc: Exercise HTTPS, mTLS, CORS and prefixed UI after task build
+    deps: [chromium]
+    cmds:
+      - node test/ui/web.js
+
+  test:oidc:
+    desc: Exercise browser login and role boundaries with disposable Keycloak
+    deps: [chromium]
+    cmds:
+      - docker build -t alertforge:oidc-test .
+      - node test/ui/keycloak.js
+
+  test:routes:
+    desc: Compare synthetic routes with v0.35.1 binaries in AM_BIN after task build
+    cmds:
+      - python3 test/compat/routes.py
+
+  test:migration:
+    desc: Compare webhook delivery after migration with Alertmanager v0.35.1 in AM_BIN
+    cmds:
+      - python3 -B test/compat/migration.py
+
+  test:api-v2:
+    desc: Compare HTTP behavior against Alertmanager v0.35.1 in AM_BIN after task build
+    cmds:
+      - python3 -B test/compat/api_v2.py
+      - python3 -B test/compat/silences.py
+
+  test:amtool:
+    desc: Compare amtool workflows against both servers using AM_BIN
+    cmds:
+      - python3 -B test/compat/amtool.py
+
+  test:ha-delivery:
+    desc: Compare webhook failover with Alertmanager v0.35.1 in AM_BIN after task build
+    cmds:
+      - python3 test/compat/ha.py
+
+  test:contracts:
+    desc: Check API types and previous configuration fixtures after task build
+    cmds:
+      - python3 test/compat/contracts.py
+
+  test:package:
+    desc: Build and verify committed snapshot archives in an isolated checkout
+    cmds:
+      - python3 scripts/package.py --verify
+
+  test:upgrade:
+    desc: Rehearse clean install, upgrade and rollback on all storage layouts after task build
+    cmds:
+      - python3 test/upgrade/run.py
+
+  test:helm:
+    desc: Lint, render and verify the chart offline
+    cmds:
+      - sh test/helm/run.sh
+
+  e2e:image:
+    internal: true
+    run: once
+    cmds:
+      - docker build -t alertforge:e2e .
+
+  e2e:
+    desc: Exercise real senders, restarts, storage pressure and history outages
+    deps: [e2e:image]
+    cmds:
+      - python3 test/e2e/run.py
+
+  test:companion:
+    desc: Exercise webhook and API reconciliation with Alertmanager v0.35.1
+    deps: [e2e:image]
+    cmds:
+      - python3 test/alertmanager/run.py companion
+
+  test:gateway:
+    desc: Exercise publishing, renewal and resolution against Alertmanager v0.35.1
+    deps: [e2e:image]
+    cmds:
+      - python3 test/alertmanager/run.py gateway
+
+  test:telegram:
+    desc: Check incident messages against a local Telegram API after task build
+    cmds:
+      - python3 -B test/compat/telegram.py
+
+  test:reload:
+    desc: Check SIGHUP, protected HTTP reload and rejected changes after task build
+    cmds:
+      - python3 -B test/compat/reload.py
+
+  test:gossip:
+    desc: Exercise three independent SQLite replicas and a webhook after task build
+    cmds:
+      - python3 -B test/compat/gossip.py
+
+  test:partition:
+    desc: Split and heal three live SQLite replicas on an isolated Docker network
+    cmds:
+      - docker build -t alertforge:partition-test .
+      - docker image inspect python:3.13-alpine >/dev/null 2>&1 || docker pull python:3.13-alpine
+      - python3 -B test/compat/partition.py alertforge:partition-test
+
+  test:ha:
+    desc: Kill the elected worker during concurrent PostgreSQL ingestion after task build
+    cmds:
+      - python3 test/ha/run.py
+
+  integration:
+    desc: Run storage contracts with a disposable PostgreSQL instance
+    env:
+      COMPOSE_PROJECT_NAME: alertforge-integration
+    cmds:
+      - defer: docker compose --profile test down
+      - docker compose up -d --wait postgres-test
+      - |
+        endpoint=$(docker compose port postgres-test 5432)
+        export ALERTFORGE_TEST_POSTGRES_DSN="postgres://alertforge@${endpoint}/alertforge_test?sslmode=disable"
+        go -C backend test -race -count=1 ./internal/storage
+
+  logs:
+    desc: Follow AlertForge logs
+    cmds:
+      - docker compose logs -f alertforge
+
+  down:
+    desc: Stop and remove the local Compose stack
+    cmds:
+      - docker compose -f compose.yaml -f deploy/compose/monitoring.yaml --profile monitoring down
+
+  release:local:
+    desc: Package a committed version locally without publishing
+    requires:
+      vars: [VERSION]
+    env:
+      RELEASE_VERSION: '{{.VERSION}}'
+    cmds:
+      - python3 scripts/package.py "$RELEASE_VERSION"
+
+  snapshot:
+    desc: Build release archives locally without publishing
+    cmds:
+      - goreleaser release --snapshot --clean
