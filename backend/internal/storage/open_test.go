@@ -1,11 +1,87 @@
 package storage
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestConcurrentPostgresStartup(t *testing.T) {
+	testStorageBackends(t, func(t *testing.T, cfg Config) {
+		if cfg.PostgresDSN == "" {
+			return
+		}
+		ctx := t.Context()
+		if reader, err := OpenReadOnly(ctx, cfg); err == nil {
+			_ = reader.Close()
+			t.Fatal("reader initialized empty database")
+		}
+		manual := cfg
+		manual.DisableAutoMigrate = true
+		if writer, err := Open(ctx, manual); err == nil {
+			_ = writer.Close()
+			t.Fatal("manual mode initialized empty database")
+		}
+		start := make(chan struct{})
+		results := make(chan error, 3)
+		for range cap(results) {
+			go func() {
+				<-start
+				s, err := Open(ctx, cfg)
+				if err == nil {
+					err = s.Ready(ctx)
+					_ = s.Close()
+				}
+				results <- err
+			}()
+		}
+		close(start)
+		for range cap(results) {
+			if err := <-results; err != nil {
+				t.Error(err)
+			}
+		}
+		s, err := Open(ctx, manual)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		var applied int
+		if err := s.state.QueryRowContext(ctx, `SELECT count(*) FROM goose_db_version WHERE version_id > 0`).Scan(&applied); err != nil || applied != 1 {
+			t.Fatalf("migrations applied: %d, %v", applied, err)
+		}
+	})
+}
+
+func TestHybridInitializesEmptyHistory(t *testing.T) {
+	testStorageBackends(t, func(t *testing.T, cfg Config) {
+		if cfg.PostgresDSN == "" {
+			return
+		}
+		cfg.SQLitePath = filepath.Join(t.TempDir(), "state.db")
+		s, err := Open(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.Run(ctx)
+		}()
+		defer func() { cancel(); <-done }()
+		for checkSchema(ctx, s.history) != nil {
+			if ctx.Err() != nil {
+				t.Fatal("empty history not initialized")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+}
 
 func TestOpenSQLite(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "private")

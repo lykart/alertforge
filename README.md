@@ -99,6 +99,7 @@ See [historical replay](docs/reference/configuration.md#historical-replay),
 | Keep Alertmanager in charge of delivery | [Companion](docs/guides/companion.md) records grouped webhooks and reconciles state through the API. |
 | Forward selected alerts or incidents to Alertmanager | [Gateway](docs/guides/gateway.md) publishes, renews, and resolves alerts independently of native delivery. |
 | Deliver notifications directly | [Native delivery](docs/reference/notifications.md) supports the 18 receiver types in Alertmanager v0.35.1, with [silences, inhibition, and schedules](docs/reference/suppression.md). |
+| Start with PostgreSQL 17+ | `task up:postgres` starts the local stack. With an existing database, supply [one DSN](deploy/compose/configs/postgres.yaml) and run `alertforge serve`. The server initializes the schema automatically. |
 | Run multiple instances | Choose [shared PostgreSQL](docs/guides/ha.md) or [autonomous SQLite replicas](docs/guides/gossip.md). |
 | Deploy on your own infrastructure | Review the [production examples](examples/production/), [installation guide](docs/guides/install.md), [Helm guide](docs/guides/helm.md), and [access policies](docs/reference/configuration.md#access-policies). |
 

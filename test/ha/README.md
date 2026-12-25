@@ -8,7 +8,9 @@ python3 test/ha/run.py
 ```
 
 The script starts a disposable `postgres:17-alpine` container with trust
-authentication, migrates once and starts three local processes. All four
+authentication and starts three local processes with a single non-superuser
+role. All replicas start concurrently against an empty schema. The startup
+timer excludes PostgreSQL startup and polls readiness every 5 ms. All four
 published listeners use random loopback ports. On exit it stops the processes,
 removes the container and its volume, and deletes the temporary configuration
 and logs. Run on a trusted development host.

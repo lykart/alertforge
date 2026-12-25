@@ -108,10 +108,10 @@ func TestGossipStaggerAcrossReceiverQueue(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			RunLiveWithGossip(ctx, q, dispatchSender(func(_ context.Context, j Job) error {
+			RunLiveWithIntervals(ctx, q, dispatchSender(func(_ context.Context, j Job) error {
 				t.Errorf("backup overtook the rate-limited sender: %s", j.ID)
 				return nil
-			}), time.Second, g)
+			}), time.Second, g, nil)
 		}()
 		synctest.Wait()
 		time.Sleep(300 * time.Millisecond)

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -23,7 +24,22 @@ func (s *Store) Run(ctx context.Context) {
 		})
 	})
 	if s.state != s.history {
-		workers.Go(func() { runBatches(ctx, "history export", s.Export) })
+		workers.Go(func() {
+			initialized := !s.migrateHistory
+			runBatches(ctx, "history export", func(ctx context.Context, limit int) (int, error) {
+				if !initialized {
+					err := checkSchema(ctx, s.history)
+					if errors.Is(err, errMigrationRequired) {
+						err = migrateStorage(ctx, s.history)
+					}
+					if err != nil {
+						return 0, err
+					}
+					initialized = true
+				}
+				return s.Export(ctx, limit)
+			})
+		})
 	}
 	workers.Wait()
 }

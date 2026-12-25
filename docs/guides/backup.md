@@ -82,12 +82,10 @@ Never mix hybrid generations or start with just one half of the pair.
 
 ```sh
 bin/alertforge validate --config restore.yaml
-# PostgreSQL and hybrid only:
-bin/alertforge migrate --config restore.yaml
 bin/alertforge serve --config restore.yaml
 ```
 
-SQLite migrations run on startup. Check `/readyz` for state, then use an
+Migrations run on startup. Check `/readyz` for state, then use an
 authorized reader to check `/api/v1/sources` and `/api/v1/alerts`. Confirm
 history is available, pending exports drain and the drop count has not
 increased. Compare the saved ID and `/api/v1/alerts/{id}/timeline` in journal

@@ -65,10 +65,6 @@ type inputs struct {
 	filesLeft int
 }
 
-func Import(ctx context.Context, root, filename, version, amtool string) (Report, error) {
-	return ImportWithMatcherMode(ctx, root, filename, version, amtool, MatcherFallback)
-}
-
 func ImportWithMatcherMode(ctx context.Context, root, filename, version, amtool, mode string) (result Report, err error) {
 	r := Report{Baseline: baseline, Importer: "v1alpha1"}
 	parser, feature := r.matcherParser(mode)

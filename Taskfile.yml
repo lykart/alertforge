@@ -112,6 +112,12 @@ tasks:
   test:security:
     desc: Check Go sources, the built binary and npm lockfiles against advisory databases
     deps: [build]
+    cmds:
+      - task: test:security:built
+
+  test:security:built:
+    preconditions:
+      - test -x bin/alertforge
     vars:
       GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.11.0
     cmds:
@@ -178,7 +184,6 @@ tasks:
         done
       - docker compose up -d --wait postgres
       - docker compose build
-      - docker compose run --rm alertforge migrate
       - docker compose up -d
 
   up:grafana:
@@ -204,7 +209,6 @@ tasks:
     cmds:
       - docker compose up -d --wait postgres
       - docker compose build alertforge
-      - docker compose run --rm alertforge migrate
       - docker compose up -d alertforge
 
   chromium:
@@ -263,7 +267,7 @@ tasks:
   test:api-v2:
     desc: Compare HTTP behavior against Alertmanager v0.35.1 in AM_BIN after task build
     cmds:
-      - python3 test/compatibility/api_v2.py
+      - python3 -B test/compat/api_v2.py
       - python3 -B test/compat/silences.py
 
   test:amtool:
@@ -296,22 +300,28 @@ tasks:
     cmds:
       - sh test/helm/run.sh
 
-  e2e:
-    desc: Exercise real senders, restarts, storage pressure and history outages
+  e2e:image:
+    internal: true
+    run: once
     cmds:
       - docker build -t alertforge:e2e .
+
+  e2e:
+    desc: Exercise real senders, restarts, storage pressure and history outages
+    deps: [e2e:image]
+    cmds:
       - python3 test/e2e/run.py
 
   test:companion:
     desc: Exercise webhook and API reconciliation with Alertmanager v0.35.1
+    deps: [e2e:image]
     cmds:
-      - docker build -t alertforge:e2e .
       - python3 test/alertmanager/run.py companion
 
   test:gateway:
     desc: Exercise publishing, renewal and resolution against Alertmanager v0.35.1
+    deps: [e2e:image]
     cmds:
-      - docker build -t alertforge:e2e .
       - python3 test/alertmanager/run.py gateway
 
   test:telegram:

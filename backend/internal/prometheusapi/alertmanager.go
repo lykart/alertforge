@@ -34,11 +34,7 @@ type postableAlert struct {
 	GeneratorURL string            `json:"generatorURL"`
 }
 
-// DecodeAlertmanager returns partial results only for per-alert validation failures.
-func DecodeAlertmanager(data []byte, sourceID string, now time.Time) ([]storage.Input, error) {
-	return DecodeAlertmanagerWithTimeout(data, sourceID, now, alert.DefaultResolveTimeout)
-}
-
+// DecodeAlertmanagerWithTimeout returns partial results only for per-alert validation failures.
 func DecodeAlertmanagerWithTimeout(data []byte, sourceID string, now time.Time, timeout time.Duration) ([]storage.Input, error) {
 	if len(data) > MaxAlertmanagerBytes {
 		return nil, ErrTooLarge

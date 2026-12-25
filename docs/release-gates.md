@@ -52,14 +52,12 @@ task test:amtool
 task test:reload
 task test:routes
 task test:migration
-task test:companion
-task test:gateway
+task test:companion test:gateway e2e
 task test:telegram
 task test:ui
 task test:web
 task test:grafana-am
 task test:oidc
-task e2e
 task restore-test
 task test:upgrade
 task test:helm

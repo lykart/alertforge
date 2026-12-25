@@ -63,7 +63,7 @@ receivers: [{name: main}, {name: ops}, {name: audit}, {name: empty}, {name: lite
 `
 	write(t, root, "config.yml", config)
 	bin := tool(t, "0.35.1", "exit 0")
-	r, err := Import(t.Context(), root, "config.yml", baseline, bin)
+	r, err := ImportWithMatcherMode(t.Context(), root, "config.yml", baseline, bin, MatcherFallback)
 	if err != nil || r.Candidate == nil || r.Deployable {
 		t.Fatal(r.Text(), err)
 	}
@@ -71,7 +71,7 @@ receivers: [{name: main}, {name: ops}, {name: audit}, {name: empty}, {name: lite
 	if err != nil || !reflect.DeepEqual(preview.Candidate, r.Candidate) {
 		t.Fatal("preview selection differs from offline import", err)
 	}
-	again, err := Import(t.Context(), root, "config.yml", baseline, bin)
+	again, err := ImportWithMatcherMode(t.Context(), root, "config.yml", baseline, bin, MatcherFallback)
 	if err != nil || !reflect.DeepEqual(r, again) {
 		t.Fatal("unstable report")
 	}
@@ -123,7 +123,7 @@ receivers:
     payload: {synthetic-private: synthetic-private}
 `)
 	bin := tool(t, "0.35.1", `test -f templates/a.tmpl && test ! -f conf/key`)
-	r, err := Import(t.Context(), root, "conf/am.yml", baseline, bin)
+	r, err := ImportWithMatcherMode(t.Context(), root, "conf/am.yml", baseline, bin, MatcherFallback)
 	if err != nil {
 		t.Fatal(err, r.Text())
 	}
@@ -157,7 +157,7 @@ func TestRejectBeforeExecution(t *testing.T) {
 		"templates: &files [a]", "---\n" + minimal, "route: {}", "synthetic-private: 1",
 	} {
 		write(t, root, "config", minimal+suffix)
-		r, err := Import(t.Context(), root, "config", baseline, "")
+		r, err := ImportWithMatcherMode(t.Context(), root, "config", baseline, "", MatcherFallback)
 		if err == nil || r.Candidate != nil || strings.Contains(r.Text(), "amtool") || strings.Contains(r.Text(), "synthetic-private") {
 			t.Errorf("unexpected assessment: %s", r.Text())
 		}
@@ -174,7 +174,7 @@ func TestFailClosed(t *testing.T) {
 		{baseline, "0.35.1", "exit 0", strings.Replace(minimal, "receiver: main", "receiver: missing", 1)},
 	} {
 		write(t, root, "config", tc.config)
-		r, err := Import(t.Context(), root, "config", tc.version, tool(t, tc.reported, tc.check))
+		r, err := ImportWithMatcherMode(t.Context(), root, "config", tc.version, tool(t, tc.reported, tc.check), MatcherFallback)
 		if err == nil || r.Candidate != nil || r.Deployable || strings.Contains(r.Text()+err.Error(), "synthetic-private") {
 			t.Fatal("unexpected success or disclosure")
 		}

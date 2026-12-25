@@ -3,12 +3,10 @@
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import time
 from urllib.parse import urlencode
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "compatibility"))
 from api_v2 import AF, AM, check, request, server
 
 

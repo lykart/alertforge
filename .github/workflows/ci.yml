@@ -30,14 +30,14 @@ jobs:
       - run: task check
       - run: task test:package
       - run: task website:build
-      - run: task test:security
+      - run: task test:security:built
       - run: task test:ui
       - run: node test/ui/demo.js
       - run: task test:telegram
       - run: task test:contracts
       - run: task integration
       - run: task test:ha
-      - run: task restore-test
+      - run: python3 scripts/restore-test.py
       - run: task test:upgrade
       - name: Rehearse upgrade from the last preview schema
         shell: bash

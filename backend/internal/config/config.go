@@ -93,9 +93,18 @@ type Storage struct {
 }
 
 type Database struct {
-	Driver  string `yaml:"driver"`
-	Path    string `yaml:"path"`
-	DSNFile string `yaml:"dsn_file"`
+	Driver      string `yaml:"driver"`
+	Path        string `yaml:"path"`
+	DSNFile     string `yaml:"dsn_file"`
+	AutoMigrate *bool  `yaml:"auto_migrate,omitempty"`
+}
+
+func (s Storage) PostgresAutoMigrate() bool {
+	db := s.State
+	if s.History != nil {
+		db = *s.History
+	}
+	return db.AutoMigrate == nil || *db.AutoMigrate
 }
 
 // ReadPostgresDSN loads the secret only when opening or migrating storage.
@@ -358,6 +367,9 @@ func (s *Storage) validate() error {
 	}
 	switch s.State.Driver {
 	case "sqlite":
+		if s.State.AutoMigrate != nil {
+			return errors.New("storage.state.auto_migrate requires the postgres driver")
+		}
 		if s.State.DSNFile != "" {
 			return errors.New("storage.state.dsn_file requires the postgres driver")
 		}
@@ -419,7 +431,8 @@ func checkNodes(node *yaml.Node, field string) error {
 		if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" {
 			return fmt.Errorf("%s must be a sequence", field)
 		}
-	case "server.alertmanager_ingest", "companion.webhook", "gateway.alerts", "gateway.incidents":
+	case "server.alertmanager_ingest", "companion.webhook", "gateway.alerts", "gateway.incidents",
+		"storage.state.auto_migrate", "storage.history.auto_migrate":
 		if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!bool" {
 			return fmt.Errorf("%s must be a boolean", field)
 		}

@@ -1,7 +1,8 @@
 # SQLite performance baseline
 
-For the newer comparison with Alertmanager v0.35.1, see the
-[standalone, restart and cluster benchmarks](../../test/benchmarks/README.md).
+See [recovery, history, replay and incident benchmarks](../../test/benchmarks/README.md)
+for measured outcomes and [compatibility notes](../reference/alertmanager-compatibility.md)
+for burst and delivery limitations.
 
 From the repository root, build the binary and run the benchmark with Python 3
 on macOS or Linux. The script uses only the Python standard library.
@@ -33,20 +34,7 @@ removed after the run.
   lengths between readiness and the end of the workload, while the server is
   still running. WAL size varies with checkpoint timing.
 
-## Example run
-
-One run with the default workload against the schema v2 development binary
-on macOS arm64:
-
-| Metric | Result |
-|---|---:|
-| POST latency p50 / p95 | 9.936 / 23.478 ms |
-| GET latency p50 / p95 | 0.212 / 0.332 ms |
-| Peak server RSS | 35,569,664 bytes |
-| SQLite file lengths (before → after) | 148,136 → 57,086,056 bytes |
-| SQLite growth (main + WAL + SHM) | 56,937,920 bytes |
-
-This run provides a baseline for comparison using the same workload. It does
+Compare runs on the same host with the same workload. This test does
 not measure PostgreSQL, concurrent traffic, or retention cleanup.
 
 ## Storage metrics

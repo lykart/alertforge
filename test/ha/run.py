@@ -24,12 +24,12 @@ def command(*args, **kwargs):
     return subprocess.check_output(args, timeout=60, text=True, **kwargs).strip()
 
 
-def wait(check):
+def wait(check, interval=0.1):
     deadline = time.monotonic() + 30
     while not check():
         if time.monotonic() >= deadline:
             raise TimeoutError(check.__name__)
-        time.sleep(0.1)
+        time.sleep(interval)
 
 
 def request(port, path, batch=None):
@@ -90,7 +90,7 @@ def serve(stack, directory, port):
         request(port, "/readyz")
         return True
 
-    wait(ready)
+    wait(ready, interval=0.005)
     return server
 
 
@@ -184,7 +184,12 @@ def database_outage(cid, ports):
 
 
 def exercise(stack, directory, ports, pg):
-    servers = {port: serve(stack, directory, port) for port in ports}
+    start = time.monotonic()
+    with ThreadPoolExecutor(len(ports)) as pool:
+        starts = {port: pool.submit(serve, stack.enter_context(ExitStack()), directory, port) for port in ports}
+        servers = {port: future.result() for port, future in starts.items()}
+    print(f"Empty database to three ready replicas (parallel): {(time.monotonic() - start) * 1000:.1f} ms")
+    assert command(*pg, "psql", "-XAtc", "SELECT count(*) FROM goose_db_version WHERE version_id > 0") == "1"
     wait(lambda: leader(ports))
     now = datetime.now(timezone.utc)
     shared = {"labels": {"alertname": "Shared"}, "startsAt": (now - timedelta(minutes=1)).isoformat()}
@@ -260,7 +265,9 @@ def main():
         assert address.startswith(HOST + ":")
         pg = ["docker", "exec", "-i", "-u", "postgres", cid]
         wait(lambda: subprocess.call([*pg, "pg_isready", "-qh", HOST], timeout=5) == 0)
-        (directory / "dsn").write_text(f"postgres://postgres@{address}/postgres?sslmode=disable")
+        command(*pg, "psql", "-Xv", "ON_ERROR_STOP=1", "-c",
+                "CREATE ROLE alertforge LOGIN; GRANT CREATE ON SCHEMA public TO alertforge")
+        (directory / "dsn").write_text(f"postgres://alertforge@{address}/postgres?sslmode=disable")
         with ExitStack() as sockets:
             ports = []
             for _ in range(3):
@@ -277,7 +284,6 @@ auth:
 storage:
   state: {{driver: postgres, dsn_file: dsn}}
 """)
-            command(BINARY, "migrate", "--config", f"{ports[0]}.yaml", cwd=directory)
         exercise(stack, directory, ports, pg)
         database_outage(cid, ports)
         assert hashlib.sha256(BINARY.read_bytes()).hexdigest() == digest

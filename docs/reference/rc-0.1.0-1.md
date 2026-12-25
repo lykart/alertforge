@@ -18,7 +18,7 @@ had SHA256 `409dc17db952f26d9f769b82f58715c0d2096b1d4743b6efce093aa307906190`.
 
 Run `task test:api-v2` with `AM_BIN` pointing to the verified upstream
 directory and `AF_BIN` to the extracted candidate. The
-[api-v2-v1 fixture](../../test/compatibility/api_v2.py) runs two standalone
+[api-v2-v1 fixture](../../test/compat/api_v2.py) runs two standalone
 processes on loopback. AlertForge uses SQLite, `alertmanager_ingest: true`,
 shadow delivery, a one-second group wait, four-second group interval and
 one-hour repeat. Both processes use the same synthetic batches and wall

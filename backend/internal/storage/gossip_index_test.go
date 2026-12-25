@@ -1,10 +1,26 @@
 package storage
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func (s *Store) EnableGossipDeltas(ctx context.Context) error {
+	if s.stateDir == "" || s.history != s.state {
+		return errGossipStorage
+	}
+	var readOnly bool
+	if err := s.state.QueryRowContext(ctx, `PRAGMA query_only`).Scan(&readOnly); err != nil {
+		return err
+	}
+	if readOnly {
+		return errors.New("gossip deltas require a writable SQLite store")
+	}
+	return s.configureGossipIndex(ctx, true)
+}
 
 func TestGossipIndexLifecycle(t *testing.T) {
 	ctx := t.Context()

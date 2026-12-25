@@ -11,8 +11,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
@@ -42,10 +44,14 @@ func openWriter(ctx context.Context, c Config, gossip bool) (*Store, error) {
 		}
 	} else {
 		err = s.Ready(ctx)
+		if !c.DisableAutoMigrate && errors.Is(err, errMigrationRequired) {
+			err = migrateStorage(ctx, s.state)
+		}
 	}
 	if err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
+	s.migrateHistory = s.history != s.state && !c.DisableAutoMigrate
 	return s, nil
 }
 
@@ -179,6 +185,8 @@ func (s *Store) Ready(ctx context.Context) error {
 	return checkSchema(ctx, s.state)
 }
 
+var errMigrationRequired = errors.New("storage migration required")
+
 func checkSchema(ctx context.Context, db *sql.DB) error {
 	_, postgres := db.Driver().(*stdlib.Driver)
 	if postgres {
@@ -192,9 +200,16 @@ func checkSchema(ctx context.Context, db *sql.DB) error {
 	err := db.QueryRowContext(ctx, `SELECT schema_version FROM storage_meta WHERE singleton = 1 AND last_notification IS NOT NULL`).Scan(&version)
 	if err != nil {
 		if postgres {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+				return errMigrationRequired
+			}
 			return postgresStorageError(ctx, "cannot read PostgreSQL storage schema version; check database access and run storage migrations")
 		}
 		return fmt.Errorf("read SQLite storage schema version: %w", err)
+	}
+	if postgres && version > 0 && version < storageSchemaVersion {
+		return fmt.Errorf("%w: version %d; expected %d", errMigrationRequired, version, storageSchemaVersion)
 	}
 	if version != storageSchemaVersion {
 		return fmt.Errorf("storage schema version %d; expected %d", version, storageSchemaVersion)
@@ -238,6 +253,18 @@ func migrateStorage(ctx context.Context, db *sql.DB) error {
 		locker, err := lock.NewPostgresSessionLocker()
 		if err != nil {
 			return err
+		}
+		// Goose creates its version table before taking the session lock.
+		guard, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return postgresStorageError(ctx, "begin PostgreSQL migration guard")
+		}
+		defer func() { _ = guard.Rollback() }()
+		wait, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		_, err = guard.ExecContext(wait, `SELECT pg_advisory_xact_lock($1)`, -lock.DefaultLockID)
+		cancel()
+		if err != nil {
+			return postgresStorageError(ctx, "lock PostgreSQL migration guard")
 		}
 		dialect = goose.DialectPostgres
 		options = append(options, goose.WithSessionLocker(locker))

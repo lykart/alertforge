@@ -244,7 +244,7 @@ func TestRunLive(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			RunLive(ctx, q, sender, 5*time.Second)
+			RunLiveWithIntervals(ctx, q, sender, 5*time.Second, nil, nil)
 		}()
 		time.Sleep(5*time.Second + sendTimeout)
 		synctest.Wait()
@@ -276,10 +276,10 @@ func TestLiveWaitCancellation(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			RunLive(ctx, q, dispatchSender(func(context.Context, Job) error {
+			RunLiveWithIntervals(ctx, q, dispatchSender(func(context.Context, Job) error {
 				calls++
 				return nil
-			}), time.Second)
+			}), time.Second, nil, nil)
 		}()
 		start := time.Now()
 		synctest.Wait()
@@ -315,7 +315,7 @@ func TestDispatchParallelGroups(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			RunLive(ctx, q, sender, 0)
+			RunLiveWithIntervals(ctx, q, sender, 0, nil, nil)
 		}()
 		synctest.Wait()
 		if len(started) != dispatchLimit-1 || q[dispatchLimit].job.Attempts != 0 {
@@ -385,7 +385,7 @@ func TestDispatchConcurrentGossipDedup(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			RunLiveWithGossip(ctx, q, sender, 0, NewGossip("a", 0, nil))
+			RunLiveWithIntervals(ctx, q, sender, 0, NewGossip("a", 0, nil), nil)
 		}()
 		time.Sleep(time.Second)
 		synctest.Wait()

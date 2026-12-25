@@ -6,10 +6,10 @@ runs on a private bridge without TLS, with a non-superuser database owner
 for both migration and runtime. It demonstrates application failover only.
 
 For database HA, use an externally managed single writable primary. Remove
-`postgres`, its volume and the internal database network; connect `migrate`
-and the replicas to a network with access to the primary. Skip local DB
-bootstrap, supply a `verify-full` DSN and trusted CA, and mount a separate
-DDL credential for migration. Budget eight connections per instance and
+`postgres`, its volume and the internal database network; connect
+the replicas to a network with access to the primary. Skip local DB
+bootstrap and supply a `verify-full` DSN and trusted CA. Use one role
+that owns the application schema. Budget eight connections per instance and
 use direct connections or session pooling, never transaction pooling.
 
 ## Start
@@ -50,14 +50,13 @@ for node in af1 af2 af3; do
   docker compose run --rm "$node" validate
 done
 docker compose up -d --wait postgres
-docker compose run --rm migrate
 docker compose up -d
 docker compose ps
 ```
 
 `init.sql` runs only on an empty database volume. Changing a password file
-does not rotate a database role. Coordinate role and DSN rotation. Run
-`migrate` once with writers stopped before every schema change.
+does not rotate a database role. Coordinate role and DSN rotation.
+The replicas automatically serialize schema initialization on startup.
 
 For local checks, copy only Caddy's public root certificate. Wait for
 readiness, then ingest a synthetic alert and read it with the operator
@@ -136,8 +135,7 @@ Store the recovery set encrypted off-host. After a successful backup,
 ## Upgrade
 
 Pause traffic, stop writers and complete the backup above without restarting.
-Set the target `ALERTFORGE_IMAGE`, validate with the target image, run
-`docker compose run --rm migrate` once and
+Set the target `ALERTFORGE_IMAGE`, validate with the target image and
 run `docker compose up -d --force-recreate af1 af2 af3`.
 Repeat readiness, failover and ingestion checks
 before resuming traffic. For rollback stop all new writers and restore the

@@ -211,7 +211,7 @@ func TestAlertmanagerBatchLimits(t *testing.T) {
 		"[" + strings.Repeat(minimal+",", storage.MaxIngestBatch) + minimal + "]",
 		"[]" + strings.Repeat(" ", MaxAlertmanagerBytes-1),
 	} {
-		if got, err := DecodeAlertmanager([]byte(data), "test", time.Unix(0, 0)); got != nil || !errors.Is(err, ErrTooLarge) {
+		if got, err := DecodeAlertmanagerWithTimeout([]byte(data), "test", time.Unix(0, 0), alert.DefaultResolveTimeout); got != nil || !errors.Is(err, ErrTooLarge) {
 			t.Fatalf("compatible: got %d alerts, %v", len(got), err)
 		}
 	}

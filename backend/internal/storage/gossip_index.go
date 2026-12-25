@@ -21,21 +21,6 @@ func OpenGossip(ctx context.Context, c Config) (*Store, error) {
 	return openWriter(ctx, c, true)
 }
 
-// EnableGossipDeltas bootstraps a regular SQLite writer from current heads.
-func (s *Store) EnableGossipDeltas(ctx context.Context) error {
-	if s.stateDir == "" || s.history != s.state {
-		return errGossipStorage
-	}
-	var readOnly bool
-	if err := s.state.QueryRowContext(ctx, `PRAGMA query_only`).Scan(&readOnly); err != nil {
-		return err
-	}
-	if readOnly {
-		return errors.New("gossip deltas require a writable SQLite store")
-	}
-	return s.configureGossipIndex(ctx, true)
-}
-
 // Persistent triggers survive database/sql replacing its single connection.
 // A regular writer removes them and keeps only the AUTOINCREMENT high-water mark.
 func (s *Store) configureGossipIndex(ctx context.Context, enable bool) error {

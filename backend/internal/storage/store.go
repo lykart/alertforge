@@ -21,11 +21,12 @@ import (
 )
 
 type Config struct {
-	SQLitePath     string
-	PostgresDSN    string
-	MaxBufferBytes int64
-	Retention      Retention
-	Annotations    AnnotationPolicy
+	SQLitePath         string
+	PostgresDSN        string
+	DisableAutoMigrate bool
+	MaxBufferBytes     int64
+	Retention          Retention
+	Annotations        AnnotationPolicy
 }
 
 type Store struct {
@@ -37,6 +38,7 @@ type Store struct {
 	planner         NotificationPlanner
 	state, history  *sql.DB
 	maxBufferBytes  int64
+	migrateHistory  bool
 	stateDir        string
 	retention       Retention
 	annotations     AnnotationPolicy

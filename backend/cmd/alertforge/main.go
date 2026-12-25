@@ -249,11 +249,12 @@ func runCLI(args []string, out io.Writer) error {
 		return err
 	}
 	db := storage.Config{
-		SQLitePath:     cfg.Storage.State.Path,
-		PostgresDSN:    dsn,
-		MaxBufferBytes: cfg.Storage.MaxBufferBytes,
-		Retention:      storage.Retention{OccurrenceDays: cfg.Retention.OccurrenceDays, JournalDays: cfg.Retention.JournalDays},
-		Annotations:    storage.AnnotationPolicy{Redact: cfg.Retention.RedactAnnotations, SamplePercent: cfg.Retention.AnnotationSamplePercent},
+		SQLitePath:         cfg.Storage.State.Path,
+		PostgresDSN:        dsn,
+		DisableAutoMigrate: !cfg.Storage.PostgresAutoMigrate(),
+		MaxBufferBytes:     cfg.Storage.MaxBufferBytes,
+		Retention:          storage.Retention{OccurrenceDays: cfg.Retention.OccurrenceDays, JournalDays: cfg.Retention.JournalDays},
+		Annotations:        storage.AnnotationPolicy{Redact: cfg.Retention.RedactAnnotations, SamplePercent: cfg.Retention.AnnotationSamplePercent},
 	}
 	if policy != nil {
 		ctx, cancel := context.WithTimeout(ctx, time.Minute)

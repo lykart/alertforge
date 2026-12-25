@@ -53,14 +53,6 @@ type LiveQueue interface {
 	Current(context.Context, Job, time.Time) (bool, error)
 }
 
-func RunLive(ctx context.Context, q LiveQueue, sender Sender, interval time.Duration) {
-	RunLiveWithGossip(ctx, q, sender, interval, nil)
-}
-
-func RunLiveWithGossip(ctx context.Context, q LiveQueue, sender Sender, interval time.Duration, gossip *Gossip) {
-	RunLiveWithIntervals(ctx, q, sender, interval, gossip, nil)
-}
-
 func RunLiveWithIntervals(ctx context.Context, q LiveQueue, sender Sender, interval time.Duration, gossip *Gossip, overrides map[string]time.Duration) {
 	if interval < 0 || interval > 5*time.Second {
 		return

@@ -34,22 +34,14 @@ services:
       timeout: 3s
       retries: 20
 
-  migrate:
-    profiles: [maintenance]
-    image: ${ALERTFORGE_IMAGE:-alertforge:dev}
-    read_only: true
-    command: [migrate]
-    volumes: &config
-      - ./alertforge.yaml:/alertforge.yaml:ro
-      - ./secrets:/run/secrets:ro
-    networks: [database]
-
   af1: &replica
     image: ${ALERTFORGE_IMAGE:-alertforge:dev}
     restart: unless-stopped
     read_only: true
     stop_grace_period: 30s
-    volumes: *config
+    volumes:
+      - ./alertforge.yaml:/alertforge.yaml:ro
+      - ./secrets:/run/secrets:ro
     networks: [default, database]
 
   af2:

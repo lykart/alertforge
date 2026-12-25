@@ -16,7 +16,7 @@
     <rect x="66" y="440" width="1068" height="24" rx="6" fill="#334155"/>
     <g font-size="21" fill="#cbd5e1">
       <text x="66" y="535">Three standalone trials per server. SIGKILL, restart, then GET /api/v2/alerts.</text>
-      <text x="66" y="574">AlertForge 0185576 · shadow routing · macOS ARM64 · test/benchmarks/restart.py</text>
+      <text x="66" y="574">AlertForge 594d8b9 · shadow routing · macOS ARM64 · test/benchmarks/restart.py</text>
     </g>
   </g>
 </svg>

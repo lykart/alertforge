@@ -50,11 +50,16 @@ The [matrix tests](../../backend/internal/delivery/matrix_test.go) enumerate all
 cover Pushover over TLS, Telegram and webhook sends, including selected errors
 and fan-out. Slack thread references are process-local.
 
-In the [standalone webhook comparison](../../test/benchmarks/live.md), `cfa233d`
+In the historical standalone webhook comparison (`git show 594d8b9:test/benchmarks/live.md`),
+AlertForge `d918b247d7c3` (recorded as `cfa233d`)
 and v0.35.1 both delivered 2,000/2,000 firing and 1,200/1,200 resolved
 identities in the mixed trial. At 50,000 alerts, all firing groups arrived
 in 54.80 s with default AlertForge spacing versus 2.28 s upstream (14.23 s
-at 10 ms spacing). These are single trials measuring first receipt.
+at 10 ms spacing). For 100 simultaneous batches of 1,000 alerts, POST p95
+was 9.17 s versus 0.32 s upstream. These single trials on a shared macOS
+ARM64 host used SQLite FULL and a local webhook. They measure first receipt,
+not exactly-once delivery. Size sender timeouts and receiver spacing under
+representative load before switching traffic.
 
 The table enumerates all 18 `Receiver` integration types in the pinned
 [schema][receiver-schema]. For every row, compare defaults and per-receiver
@@ -127,7 +132,7 @@ PromQL, rule evaluation and Alertmanager API v1 are outside this contract.
 AlertForge's [native API](../openapi.yaml), [Companion webhook](../guides/companion.md)
 and [Gateway publisher](../guides/gateway.md) are separate interfaces.
 
-Run the [alert checks](../../test/compatibility/api_v2.py) and [silence checks](../../test/compat/silences.py) from the repository root
+Run the [alert checks](../../test/compat/api_v2.py) and [silence checks](../../test/compat/silences.py) from the repository root
 with Python 3.11+ and the extracted v0.35.1 release directory:
 
 ```sh
@@ -161,7 +166,7 @@ AlertForge development tree based on `1fefdd9`):
 | `groups`, `status` | 200; two groups by alert name, cluster disabled | 200; matching groups, actual AlertForge version, gossip disabled |
 | `create`, `lookup`, `update`, `silences`, `expire`, `expired` | 200; same ID across comment edit, active → expired after DELETE | Same lifecycle, including suppression and recovery |
 
-The [period comparison](../../test/compatibility/api_v2.py) also checks
+The [period comparison](../../test/compat/api_v2.py) also checks
 overlaps, out-of-order starts, shorter leases, resolutions and reopening
 the same start. These semantics require `server.alertmanager_ingest: true`;
 see [ADR 0036](../adr/0036-alertmanager-periods.md) for native history and

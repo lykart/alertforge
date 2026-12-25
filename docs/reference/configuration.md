@@ -42,8 +42,8 @@ root filesystem and a writable volume at `/data`. Compose mounts
 | `task up:hybrid` | SQLite | Separate PostgreSQL database |
 | `task integration` | Temporary SQLite files | Disposable PostgreSQL and SQLite tests |
 
-The PostgreSQL tasks start the database, wait for readiness, run migrations
-and start AlertForge. The profiles use independent datasets. Switching does
+The PostgreSQL tasks start the database, wait for readiness and start
+AlertForge. The profiles use independent datasets. Switching does
 not transfer data. `task down` stops the stack and keeps named volumes.
 Use `docker compose exec postgres psql -U alertforge -d alertforge` for
 the PostgreSQL profile or `-d alertforge_history` for hybrid history.
@@ -66,7 +66,6 @@ With Go 1.27.5 or later, Node.js 24 with npm and Go Task v3:
 task build
 ./bin/alertforge version
 ./bin/alertforge validate --config alertforge.yaml
-./bin/alertforge migrate --config alertforge.yaml
 ./bin/alertforge serve --config alertforge.yaml
 ```
 
@@ -552,8 +551,15 @@ the hybrid database and retains history across restarts.
 ### Persistence
 
 Omitting `storage` selects the SQLite configuration above. `serve` applies
-embedded SQLite migrations automatically. For PostgreSQL 17+ run `migrate`
-explicitly before first use and after upgrades. It updates schema only.
+embedded migrations automatically for SQLite and PostgreSQL 17+. Use one
+role that can create and own objects in the target schema. Concurrent
+replicas serialize migrations. A current PostgreSQL schema needs no DDL.
+Hybrid mode initializes PostgreSQL History in the export worker, so an
+offline database does not block SQLite State. `migrate` remains available
+for offline upgrades or a separate DDL role. `storage.state.auto_migrate`
+defaults to `true` for PostgreSQL. Set it to `false` to require an existing
+compatible schema. For hybrid storage use `storage.history.auto_migrate`
+instead. This option does not affect explicit `migrate` or SQLite.
 `validate` checks YAML offline; `migrate` and `serve` read `dsn_file` at
 runtime. Supply a PostgreSQL connection string in a protected file.
 See the [PostgreSQL](../../deploy/compose/configs/postgres.yaml) and [hybrid](../../deploy/compose/configs/hybrid.yaml)

@@ -154,6 +154,14 @@ func TestInternalListen(t *testing.T) {
 
 func TestStorageConfiguration(t *testing.T) {
 	const base = "apiVersion: alertforge.io/v1alpha1\nkind: Configuration\nserver:\n  listen: ':9093'\n"
+	for _, field := range []string{"state", "history"} {
+		for suffix, want := range map[string]bool{"": true, ", auto_migrate: true": true, ", auto_migrate: false": false} {
+			cfg, err := parse([]byte(base + "storage:\n  " + field + ": {driver: postgres, dsn_file: /missing" + suffix + "}\n"))
+			if err != nil || cfg.Storage.PostgresAutoMigrate() != want {
+				t.Fatalf("%s%s: expected auto migration %t, error: %v", field, suffix, want, err)
+			}
+		}
+	}
 	for _, tt := range []struct {
 		name        string
 		yaml        string
@@ -210,6 +218,8 @@ func TestStorageConfiguration(t *testing.T) {
 		"blank path":            "storage: {state: {path: ' '}}\n",
 		"in-memory SQLite":      "storage: {state: {path: ':memory:'}}\n",
 		"SQLite DSN file":       "storage: {state: {driver: sqlite, dsn_file: /missing}}\n",
+		"SQLite migration flag": "storage: {state: {driver: sqlite, auto_migrate: false}}\n",
+		"migration string":      "storage: {state: {driver: postgres, dsn_file: /missing, auto_migrate: 'false'}}\n",
 		"postgres missing file": "storage: {state: {driver: postgres}}\n",
 		"postgres with path":    "storage: {state: {driver: postgres, dsn_file: /missing, path: file}}\n",
 		"SQLite history":        "storage: {history: {driver: sqlite}}\n",

@@ -107,7 +107,7 @@ alongside the server configuration.
 For Basic authentication, [regenerate bcrypt hashes below cost 10](../reference/configuration.md#access-policies)
 before upgrading. The server rejects a users file containing any such hash.
 
-SQLite migrates on `serve`. For PostgreSQL 17+ see the [shared](../../deploy/compose/configs/postgres.yaml)
+SQLite and PostgreSQL migrate on `serve`. For PostgreSQL 17+ see the [shared](../../deploy/compose/configs/postgres.yaml)
 and [hybrid](../../deploy/compose/configs/hybrid.yaml) examples. Supply a protected DSN file
 and a dedicated database. Hybrid installations must preserve both stores
 together. `migrate` changes schemas; it does not transfer data between engines.
@@ -117,8 +117,9 @@ together. `migrate` changes schemas; it does not transfer data between engines.
    paths or keep the same working directory across upgrades.
 2. Verify the new archive, extract separately and run `alertforge validate
    --config /etc/alertforge.yaml`. Verify file permissions separately.
-3. Run `alertforge migrate --config /etc/alertforge.yaml` before starting
-   PostgreSQL or hybrid deployments. The migration role needs DDL privileges.
+3. Use a single application role that owns the schema objects and can create
+   them. Only if using a separate DDL role, run `alertforge migrate` with
+   its configuration before starting the service.
 4. Start `alertforge serve --config /etc/alertforge.yaml`. Check `/readyz`,
    `alertforge_history_up`, the export queue and a known timeline. Resume
    senders after verification.

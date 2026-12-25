@@ -48,17 +48,12 @@ Keep credentials out of Helm values and command arguments.
 For multiple replicas use a dedicated external PostgreSQL 17+ database for
 both state and history. All pods need the same configuration and database.
 The [PostgreSQL example](../../deploy/compose/configs/postgres.yaml) expects `postgres-dsn`
-as a second key. Prepare separate protected directories `migration` and
-`runtime`, each containing that configuration and its own `postgres-dsn`
-file pointing at the same database. Only the migration role needs DDL.
-
-By default, **run the migration once as an operator before starting any replicas.**
-Use the target image on a trusted host with database access and files
-readable by UID 65532. Stop on any failure.
+as a second key. Prepare `runtime/alertforge.yaml` and `runtime/postgres-dsn`
+readable by UID 65532. Use one application role with permission to create
+and own objects in its schema. `serve` initializes PostgreSQL automatically;
+concurrent replicas wait on the same migration lock. No Job is required.
 
 ```sh
-docker run --rm --read-only -v "$PWD/migration:/run/secrets:ro" \
-  alertforge:0.1.0 migrate --config /run/secrets/alertforge.yaml
 docker run --rm --read-only -v "$PWD/runtime:/run/secrets:ro" \
   alertforge:0.1.0 validate --config /run/secrets/alertforge.yaml
 kubectl -n alerts create secret generic af-runtime-v1 \
@@ -70,12 +65,13 @@ helm install shared deploy/helm/alertforge -n alerts --wait \
 
 ### Optional PostgreSQL migration hook
 
-Instead of running `migrate` manually, pre-create both Secrets in the release
+Only for deployments with separate DDL credentials, pre-create both Secrets in the release
 namespace. The migration Secret must contain `alertforge.yaml` (the storage-only
 PostgreSQL example is sufficient), `postgres-dsn` and any referenced CA files.
 Both DSNs must target the same database and schema. Grant the runtime role
 access to future tables and sequences through the migrator's default privileges
-before installation. Keep DDL credentials out of the runtime Secret.
+before installation. Keep DDL credentials out of the runtime Secret and
+set `storage.state.auto_migrate: false` in its `alertforge.yaml`.
 
 ```yaml
 storage:
@@ -99,7 +95,7 @@ Replica count alone does not guarantee failover. Test concurrent workers
 and pod loss with the selected build. Browser sessions are process-local.
 Before a schema upgrade, pause senders, stop all old writers, take a
 [verified backup](backup.md), then run `helm upgrade` with the complete target
-values. If the hook is disabled, migrate first. Helm rollback cannot undo database changes;
+values. Helm rollback cannot undo database changes;
 restore compatible data and configuration before restarting an older image.
 Changing drivers requires [offline transfer](transfer.md).
 
