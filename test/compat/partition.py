@@ -2,10 +2,12 @@
 
 import argparse
 import base64
+import io
 import json
 import os
 import secrets
-import sys
+import subprocess
+import tarfile
 import tempfile
 import time
 from collections import Counter
@@ -15,10 +17,7 @@ from types import SimpleNamespace
 
 from ha import WINDOW, firing, policies, wait
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
-from gossip import HELPER, configure, docker
-
-
+HELPER = "python:3.13-alpine"
 NODES = range(3)
 SINK = """
 import json
@@ -43,6 +42,22 @@ path, body = sys.argv[1:]
 url = "9095/" if path == "events" else "9093/api/v2/" + path
 print(request("http://127.0.0.1:" + url, json.loads(body)).decode() or "null")
 """
+
+
+def docker(*args, data=None):
+    return subprocess.check_output(["docker", *args], input=data, stderr=subprocess.PIPE).decode().strip()
+
+
+def configure(node, files):
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for name, value in files.items():
+            content = value.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            info.uid, info.mode = 65532, 0o400 if name == "key" else 0o444
+            archive.addfile(info, io.BytesIO(content))
+    docker("cp", "-a", "-", node + ":/", data=stream.getvalue())
 
 
 def exercise(stack, image, peer_timeout):

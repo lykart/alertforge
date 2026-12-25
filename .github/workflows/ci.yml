@@ -38,6 +38,7 @@ jobs:
       - run: task test:contracts
       - run: task integration
       - run: task test:ha
+      - run: task test:partition
       - run: python3 scripts/restore-test.py
       - run: task test:upgrade
       - name: Rehearse upgrade from the last preview schema
