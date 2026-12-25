@@ -1,4 +1,4 @@
-# AlertForge 0.1.0-rc.1 verification
+# AlertForge 0.1.0 pre-release verification
 
 The [release checks](../release-gates.md) ran on 2026-12-24 and 2026-12-25
 across local candidate builds. All 58 paired API v2 requests matched
@@ -118,7 +118,7 @@ not proof of continuous delivery or equivalent notification policies.
 All observed syncs used the same chart and image digests. The evidence
 covers installation and configuration rollouts only. Kubernetes version
 upgrades, rollback, multi-replica failover and operator-managed metric
-collection are outside this RC.1 acceptance scope.
+collection were not tested in this cluster.
 
 ## Packaging and publication
 

@@ -1,10 +1,10 @@
 # Compatibility and release checks
 
-The first release candidate is `v0.1.0-rc.1`. A passing local suite verifies
+The first public release is `v0.1.0`. A passing local suite verifies
 the recorded expectations, including known differences. It does not qualify
 the build for publication. The [roadmap](roadmap.md#release-gates) and
 [versioned comparison](reference/alertmanager-compatibility.md) define the public gate.
-See the [0.1.0-rc.1 run](reference/rc-0.1.0-1.md) for observed results.
+See the [0.1.0 verification report](reference/verification-0.1.0.md) for observed results.
 
 ## Supported contracts
 
@@ -94,11 +94,10 @@ the packaged Git revision on GitHub and require that revision to be public.
 The check also runs the native binary and Helm
 lint from an extracted archive. No release is published. Preserve the
 commit, tool versions, checksums, test output and observed differences
-for every candidate. For `v0.1.0-rc.1`, use the recorded
-[Kubernetes shadow installation](reference/rc-0.1.0-1.md#kubernetes-shadow-deployment-2026-12-25)
-as deployment evidence. A Kubernetes version rollout, rollback, failover and
-operator-managed scraping are not prerequisites for this prerelease.
-For the stable release, verify Helm installation and upgrade separately.
+for every candidate. For `v0.1.0`, use the recorded
+[Kubernetes shadow installation](reference/verification-0.1.0.md#kubernetes-shadow-deployment-2026-12-25)
+as deployment evidence. Chart version upgrades, rollback, failover and
+operator-managed scraping in Kubernetes are outside the first release scope.
 Record actual OCI digests before announcing public availability.
 Missing evidence for the stable HTTP contract or required deployment
 paths blocks release. Optional upstream features are tracked separately.
