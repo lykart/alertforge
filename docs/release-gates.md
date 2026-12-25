@@ -1,6 +1,6 @@
 # Compatibility and release checks
 
-The current build is a development preview. A passing local suite verifies
+The first release candidate is `v0.1.0-rc.1`. A passing local suite verifies
 the recorded expectations, including known differences. It does not qualify
 the build for publication. The [roadmap](roadmap.md#release-gates) and
 [versioned comparison](reference/alertmanager-compatibility.md) define the public gate.
@@ -94,8 +94,12 @@ the packaged Git revision on GitHub and require that revision to be public.
 The check also runs the native binary and Helm
 lint from an extracted archive. No release is published. Preserve the
 commit, tool versions, checksums, test output and observed differences
-for every candidate. Separately test Helm installation and upgrade on an
-isolated cluster and record actual OCI digests before public distribution.
+for every candidate. For `v0.1.0-rc.1`, use the recorded
+[Kubernetes shadow installation](reference/rc-0.1.0-1.md#kubernetes-shadow-deployment-2026-12-25)
+as deployment evidence. A Kubernetes version rollout, rollback, failover and
+operator-managed scraping are not prerequisites for this prerelease.
+For the stable release, verify Helm installation and upgrade separately.
+Record actual OCI digests before announcing public availability.
 Missing evidence for the stable HTTP contract or required deployment
 paths blocks release. Optional upstream features are tracked separately.
 

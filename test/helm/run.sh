@@ -39,10 +39,28 @@ checksum() {
 }
 
 helm lint --strict "$chart"
+check_names() {
+    release=$1
+    expected=$2
+    shift 2
+    for template in deployment service configmap; do
+        manifest=$(helm template "$release" "$chart" --show-only "templates/$template.yaml" "$@")
+        contains "  name: $expected"
+        contains "app.kubernetes.io/instance: \"$release\""
+    done
+}
+check_names rc alertforge
+check_names alertforge alertforge
+check_names alertforge alertforge --set fullnameOverride=alertforge
+check_names rc af-rc --set fullnameOverride=af-rc
+reject 'schema' --set-string fullnameOverride=bad_name
+reject 'schema' --set-string fullnameOverride=alertforge-
+reject 'schema' --set-string "fullnameOverride=$(printf 'a%063d' 0)"
+
 render
 contains 'kind: PersistentVolumeClaim'
 contains 'helm.sh/resource-policy: keep'
-contains 'claimName: "af-demo"'
+contains 'claimName: "alertforge"'
 contains 'type: Recreate'
 contains 'path: /data/alertforge.db'
 contains 'type: ClusterIP'
@@ -137,4 +155,11 @@ reject 'schema' --set replicaCount=0
 reject 'schema' --set storage.driver=postgres
 reject 'schema' --set migrations.enabled=true
 reject 'schema' --set config.storage.state.driver=postgres
+reject 'schema' --set config.server.alertmanager_ingets=true
+reject 'schema' --set config.server.route_prefix=/alerts/
+reject 'clean absolute path' --set config.server.route_prefix=/alerts/../admin
+reject 'schema' --set config.auth.ingest.type=baerer
+reject 'schema' --set config.auth.api.type=bearer
+reject 'schema' -f "$examples/values.yaml" --set 'config.auth.ingest.sources[0].id=sender,config.auth.ingest.sources[0].token_flie=/run/secrets/token'
+reject 'schema' -f "$examples/values-shadow.yaml" --set config.notifications.external_url=https://alerts.example.test
 reject 'schema' --set-string 'configFiles.alertforge\.yaml=overwrite'

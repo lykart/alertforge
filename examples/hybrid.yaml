@@ -1,3 +1,5 @@
+# Storage only: UI, reads and ingestion are off. For a local trial, bind
+# 127.0.0.1:9093, use data/hybrid.db and copy auth from the root alertforge.yaml.
 apiVersion: alertforge.io/v1alpha1
 kind: Configuration
 server:
@@ -9,4 +11,3 @@ storage:
   history:
     driver: postgres
     dsn_file: /run/secrets/history-dsn
-  max_buffer_bytes: 67108864

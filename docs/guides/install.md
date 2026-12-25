@@ -1,6 +1,6 @@
 # Install AlertForge
 
-The examples use `0.1.0` as the target version. Substitute the version of
+The examples use `0.1.0-rc.1`. Substitute the version of
 your archive. The binary includes the web console.
 
 For SQLite or hybrid storage use one instance with a persistent writable data directory. No external
@@ -14,34 +14,26 @@ trusted release. From the directory containing both files, run the following
 in a POSIX shell, changing the filename for your platform:
 
 ```sh
-archive=alertforge_0.1.0_linux_amd64.tar.gz
+archive=alertforge_0.1.0-rc.1_linux_amd64.tar.gz
 grep -F "  $archive" checksums.txt | shasum -a 256 -c -
-mkdir alertforge-0.1.0
-tar -xzf "$archive" -C alertforge-0.1.0
-cd alertforge-0.1.0
+mkdir alertforge-0.1.0-rc.1
+tar -xzf "$archive" -C alertforge-0.1.0-rc.1
+cd alertforge-0.1.0-rc.1
 ./alertforge version
 ./alertforge validate
 ```
 
-Expect `OK` before extraction and `alertforge 0.1.0` after it. Use
+Expect `OK` before extraction and `alertforge 0.1.0-rc.1` after it. Use
 `sha256sum -c -` instead of `shasum -a 256 -c -` on Linux if needed.
 
 ## First observation
 
 The bundled configuration binds `127.0.0.1:9093`, stores SQLite under
-`data/` and leaves ingestion and reading disabled. For a loopback-only
-trial, create a separate configuration in the extracted directory:
+`data/` and enables anonymous ingestion, API reads and the web console.
+Silence writes, audit reads, HTTP reload and notification delivery are off.
 
 ```sh
-cp alertforge.yaml trial.yaml
-cat >> trial.yaml <<'YAML'
-auth:
-  ingest: {type: none, source_id: example}
-  api: {type: none}
-  ui: {type: none}
-YAML
-./alertforge validate --config trial.yaml
-./alertforge serve --config trial.yaml
+./alertforge serve
 ```
 
 Open <http://127.0.0.1:9093/ui/> and send a test alert from another terminal:
@@ -52,7 +44,7 @@ curl -fsS "$base/readyz"
 curl -fsS -H 'Content-Type: application/json' \
   -d '[{"labels":{"alertname":"FirstObservation","instance":"example"}}]' \
   "$base/api/v2/alerts"
-curl -fsS "$base/api/v1/alerts?source=example"
+curl -fsS "$base/api/v1/alerts?source=anonymous"
 ```
 
 The POST succeeds with 204 and an empty body. Copy `data[0].id` from
@@ -77,17 +69,17 @@ Load the matching image archive with `docker load -i IMAGE.tar.gz` after
 checking its checksum, or build from the matching source checkout:
 
 ```sh
-docker build --build-arg VERSION=0.1.0 -t alertforge:0.1.0 .
+docker build --build-arg VERSION=0.1.0-rc.1 -t alertforge:0.1.0-rc.1 .
 ```
 
-The image runs as UID/GID 65532 and has no shell. For the trial above,
-create a container configuration from the extracted files:
+The image runs as UID/GID 65532 and has no shell. Its built-in configuration
+only exposes probes and metrics. For the local UI trial, mount the demo
+configuration from the extracted archive or source checkout:
 
 ```sh
-sed -e 's/127.0.0.1:9093/:9093/' -e 's|path: data/|path: /data/|' trial.yaml > container-trial.yaml
 docker run --rm --name alertforge-trial --read-only \
   -p 127.0.0.1:9093:9093 -v alertforge-trial:/data \
-  -v "$PWD/container-trial.yaml:/alertforge.yaml:ro" alertforge:0.1.0
+  -v "$PWD/deploy/compose/configs/dev.yaml:/alertforge.yaml:ro" alertforge:0.1.0-rc.1
 ```
 
 Stop the host process first. Keep the trial on an isolated network; peer
@@ -109,7 +101,9 @@ before upgrading. The server rejects a users file containing any such hash.
 
 SQLite and PostgreSQL migrate on `serve`. See the [complete annotated configuration](../../examples/alertforge.full.yaml)
 for all server settings. For PostgreSQL 17+ see the [shared](../../examples/postgres.yaml)
-and [hybrid](../../examples/hybrid.yaml) examples. Supply a protected DSN file
+and [hybrid](../../examples/hybrid.yaml) examples. Both leave UI, reads and
+ingestion disabled until you [configure access](../reference/configuration.md#local-storage-profiles).
+Supply a protected DSN file
 and a dedicated database. Hybrid installations must preserve both stores
 together. `migrate` changes schemas; it does not transfer data between engines.
 

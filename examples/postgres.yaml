@@ -1,3 +1,5 @@
+# Storage only: UI, reads and ingestion are off. For a local trial, bind
+# 127.0.0.1:9093 and add the auth block from the root alertforge.yaml.
 apiVersion: alertforge.io/v1alpha1
 kind: Configuration
 server:

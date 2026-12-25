@@ -5,6 +5,13 @@ Ingest, API reads and the UI are disabled until configured. The source
 chart uses `alertforge:<appVersion>`; override `image.repository` and
 `image.tag` with a verified image. The published chart pins its release image.
 
+Resource names default to `alertforge` regardless of the Helm release name.
+Use `fullnameOverride` for additional releases in the same namespace. When
+upgrading an older release, set it to the previous name (e.g. `af-rc`) to
+keep the existing Service and PVC. Use a single Service-compatible DNS label
+(1–63 lowercase letters, digits or hyphens, starting with a letter and
+ending with a letter or digit). Selectors still use the Helm release name.
+
 ```sh
 helm lint --strict .
 helm template demo . -f my-values.yaml

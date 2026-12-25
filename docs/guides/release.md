@@ -11,8 +11,8 @@ visibility separately before announcing public availability.
 
 1. Complete the [release gates](../release-gates.md) for the reviewed
    commit. Check CI, including archive verification and both the current
-   and preview upgrade paths. Rehearse Helm installation and upgrade in
-   isolation. Review the workflow and scripts at the exact release commit.
+   and preview database upgrade paths. Use the Kubernetes acceptance scope
+   for the selected version. Review the workflow and scripts at the exact release commit.
 2. From a clean checkout, run `task test:package` and optionally
    `task release:local VERSION=0.1.0-rc.1`. These use committed files in a
    disposable clone. The local release directory includes a native Linux

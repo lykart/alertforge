@@ -20,8 +20,9 @@ The [release workflow](release.md) pins the published image by digest.
 The chart generates a ConfigMap from `config` and `configFiles`, mounted
 read-only at `/etc/alertforge`. It supplies the API version, kind, listener
 addresses and default SQLite path. Use absolute paths for referenced files.
-See the [server settings](../reference/configuration.md). Helm validates
-the values structure; run `alertforge validate --config /etc/alertforge/alertforge.yaml`
+See the [server settings](../reference/configuration.md). Helm rejects
+unknown configuration keys, invalid authentication types and malformed
+route prefixes. Run `alertforge validate --config /etc/alertforge/alertforge.yaml`
 with the intended image and mounted files to check application semantics.
 
 Keep credentials out of values, ConfigMaps and command arguments. Mount a

@@ -5,6 +5,8 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
+# Defaults to alertforge. Set a unique name for additional releases in the same namespace.
+fullnameOverride: ""
 replicaCount: 1
 # Generates /etc/alertforge/alertforge.yaml. Never put secrets here.
 config: {}

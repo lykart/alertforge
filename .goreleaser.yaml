@@ -75,6 +75,7 @@ archives:
       - examples/notifications/templates/telegram.tmpl
       - examples/notifications/templates/incident.tmpl
       - deploy/compose/configs/container.yaml
+      - deploy/compose/configs/dev.yaml
 checksum:
   algorithm: sha256
   name_template: checksums.txt

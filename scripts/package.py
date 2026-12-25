@@ -67,7 +67,8 @@ def build(repo, version, image_only=False):
             names = set(package.getnames())
             check_links(package, names)
             required = {"alertforge", "alertforge.yaml", "examples/alertforge.full.yaml", "examples/postgres.yaml",
-                        "examples/hybrid.yaml", "LICENSE", "docs/guides/install.md", "docs/openapi.yaml",
+                        "examples/hybrid.yaml", "deploy/compose/configs/dev.yaml",
+                        "LICENSE", "docs/guides/install.md", "docs/openapi.yaml",
                          "docs/guides/ha.md", "docs/guides/access.md", "docs/guides/transfer.md", "docs/guides/helm.md",
                          "docs/images/overview.png", "docs/images/incidents.png", "docs/images/replay.png",
                          "docs/images/correlation.png", "docs/images/routing.png", "docs/images/comparison.png",

@@ -39,7 +39,7 @@ set -- -f values.yaml -f values-postgres-ha.yaml -f values-shadow.yaml \
 helm lint --strict "$chart" "$@"
 helm template shared "$chart" -n alerts "$@"
 helm install shared "$chart" -n alerts "$@" --wait
-kubectl -n alerts rollout status deployment/af-shared
+kubectl -n alerts rollout status deployment/alertforge
 kubectl -n alerts get pods -l app.kubernetes.io/instance=shared -o wide
 ```
 

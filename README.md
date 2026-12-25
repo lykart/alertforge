@@ -18,7 +18,12 @@ notifications and resets on reload.
 
 ## Quick start
 
-From the repository root, build and run the local demo with Docker Compose:
+From an [extracted archive](docs/guides/install.md), run `./alertforge serve`.
+The bundled `alertforge.yaml` enables the console, read API and ingestion on
+loopback without a login. SQLite starts automatically. Open
+[AlertForge](http://127.0.0.1:9093/) and send the sample below.
+
+From a source checkout, run `task serve` or start the Docker Compose demo:
 
 ```sh
 ALERTFORGE_PROFILE=dev docker compose up --build -d
@@ -49,7 +54,8 @@ step through the recording. The screenshots use a larger synthetic dataset
 with incident tracking and shadow routing enabled. The quick start leaves
 both features off; use **Compare examples** to try their policies locally.
 
-Stop the demo with `docker compose down`. The named volume keeps your history.
+Stop the binary with Ctrl+C or Compose with `docker compose down`. History
+persists in `data/alertforge.db` or the Compose demo volume, respectively.
 Compare the [minimal configuration](alertforge.yaml) with the
 [complete annotated example](examples/alertforge.full.yaml). The latter runs locally
 with anonymous access and shadow delivery. See [storage profiles](docs/reference/configuration.md#local-storage-profiles)
@@ -101,11 +107,11 @@ See [historical replay](docs/reference/configuration.md#historical-replay),
 | Keep Alertmanager in charge of delivery | [Companion](docs/guides/companion.md) records grouped webhooks and reconciles state through the API. |
 | Forward selected alerts or incidents to Alertmanager | [Gateway](docs/guides/gateway.md) publishes, renews, and resolves alerts independently of native delivery. |
 | Deliver notifications directly | [Native delivery](docs/reference/notifications.md) supports the 18 receiver types in Alertmanager v0.35.1, with [silences, inhibition, and schedules](docs/reference/suppression.md). |
-| Start with PostgreSQL 17+ | `task up:postgres` starts the local stack. With an existing database, supply [one DSN](examples/postgres.yaml) and run `alertforge serve --config examples/postgres.yaml`. The server initializes the schema automatically. |
+| Start with PostgreSQL 17+ | `task up:postgres` and `task up:hybrid` start storage-only profiles. The schema initializes automatically. [Enable UI, reads and ingestion](docs/reference/configuration.md#local-storage-profiles) for a local trial or configure [access policies](docs/reference/configuration.md#access-policies). |
 | Run multiple instances | Choose [shared PostgreSQL](docs/guides/ha.md) or [autonomous SQLite replicas](docs/guides/gossip.md). |
 | Deploy on your own infrastructure | Review the [production examples](examples/production/), [installation guide](docs/guides/install.md), [Helm guide](docs/guides/helm.md), and [access policies](docs/reference/configuration.md#access-policies). |
 
-**Development preview.** Check [Alertmanager compatibility](docs/reference/alertmanager-compatibility.md)
+**Release candidate: v0.1.0-rc.1.** Check [Alertmanager compatibility](docs/reference/alertmanager-compatibility.md)
 and [release checks](docs/release-gates.md) for tested workflows and known gaps.
 
 [Configuration and operations](docs/reference/configuration.md) · [Architecture decisions](docs/adr/) · [Contributing](CONTRIBUTING.md) · [Apache 2.0](LICENSE)

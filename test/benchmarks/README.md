@@ -19,7 +19,7 @@ python3 test/benchmarks/standalone.py bin/alertforge "$out/heartbeat.json"
 python3 test/benchmarks/incidents.py "$out/incidents.json"
 ```
 
-The recorded restart and history runs used AlertForge `594d8b9`
+The recorded restart and history runs used AlertForge `594d8b9` (identical source tree: `4feac08fca93`)
 (`task build`, schema 1). To reproduce that binary later, build it in a
 separate checkout of that revision and pass its path to the current scripts.
 Each run uses loopback HTTP and temporary storage. No external receivers
@@ -102,4 +102,4 @@ See [worker failover](../ha/) and the [release checks](../../docs/release-gates.
 for HA and partition tests. [Performance notes](../../docs/benchmarks/performance.md)
 cover local sizing and link to observed burst and webhook limitations.
 The earlier throughput, retry, outage and network experiments are available
-with their raw data via `git archive -o benchmarks.tar.gz 594d8b9 test/benchmarks`.
+with their raw data via `git archive -o benchmarks.tar.gz 4feac08fca93 test/benchmarks`.

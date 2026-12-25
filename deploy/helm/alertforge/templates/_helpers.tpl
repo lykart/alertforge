@@ -3,7 +3,7 @@
 {{- end -}}
 
 {{- define "alertforge.name" -}}
-{{- printf "af-%s" .Release.Name -}}
+{{- default .Chart.Name .Values.fullnameOverride -}}
 {{- end -}}
 
 {{- define "alertforge.selector" -}}
@@ -23,6 +23,9 @@ app.kubernetes.io/instance: {{ .Release.Name | quote }}
 {{- end -}}
 {{- $base := dict "apiVersion" "alertforge.io/v1alpha1" "kind" "Configuration" "server" $server -}}
 {{- $cfg := mergeOverwrite $base (deepCopy .Values.config) -}}
+{{- with $cfg.server.route_prefix -}}
+{{- if ne . (clean .) }}{{ fail "config.server.route_prefix must be a clean absolute path" }}{{ end -}}
+{{- end -}}
 {{- if ne $cfg.server.listen (printf ":%v" $ports.http.targetPort) -}}
 {{- fail "config.server.listen must match service.ports.http.targetPort (:port)" -}}
 {{- end -}}

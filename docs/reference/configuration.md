@@ -1,13 +1,13 @@
 # AlertForge configuration and operations
 
-Run commands from the repository root. Start with [Docker Compose](#quick-start-with-docker-compose) or [build from source](#run-from-source). To enable the console and send alerts, configure [access policies](#access-policies).
+Run commands from the repository root. Start with [Docker Compose](#quick-start-with-docker-compose) or [build from source](#run-from-source). Both trials enable anonymous access on loopback. Configure [access policies](#access-policies) before exposing them to a network.
 
 ## Quick start with Docker Compose
 
 From the repository root, run:
 
 ```sh
-docker compose up --build -d
+ALERTFORGE_PROFILE=dev docker compose up --build -d
 ```
 
 Check the service:
@@ -25,18 +25,21 @@ return 503, but the server stops accepting new connections immediately.
 
 Use `docker compose logs -f` to follow logs and `docker compose down` to stop.
 With [Go Task](https://taskfile.dev/installation/) v3, the shortcuts are
-`task up`, `task logs` and `task down`.
+`ALERTFORGE_PROFILE=dev task up`, `task logs` and `task down`.
 
 Compose publishes only on loopback. If port 9093 is busy, run
-`ALERTFORGE_PORT=19093 docker compose up --build -d` and use port 19093
+`ALERTFORGE_PROFILE=dev ALERTFORGE_PORT=19093 docker compose up --build -d` and use port 19093
 in the checks above. The container runs as a non-root user with a read-only
 root filesystem and a writable volume at `/data`. Compose mounts
-[deploy/compose/configs/container.yaml](../../deploy/compose/configs/container.yaml) read-only by default.
+[dev.yaml](../../deploy/compose/configs/dev.yaml) for this trial. Without
+`ALERTFORGE_PROFILE=dev`, [container.yaml](../../deploy/compose/configs/container.yaml)
+uses a separate database and exposes only operational endpoints.
 
 ### Local storage profiles
 
 | Go Task command | State | History |
 |---|---|---|
+| `ALERTFORGE_PROFILE=dev task up` | SQLite with anonymous UI and ingest | Same SQLite file |
 | `task up` | SQLite | Same SQLite file |
 | `task up:postgres` | PostgreSQL 17 | Same PostgreSQL database |
 | `task up:hybrid` | SQLite | Separate PostgreSQL database |
@@ -49,6 +52,23 @@ Use `docker compose exec postgres psql -U alertforge -d alertforge` for
 the PostgreSQL profile or `-d alertforge_history` for hybrid history.
 These development databases use trust authentication on an internal network;
 only the temporary test database publishes a random loopback port.
+
+`task up`, `task up:postgres` and `task up:hybrid` leave the UI, read API
+and ingestion disabled (HTTP 404). For a **local binary** with an existing
+PostgreSQL 17+ database, copy [postgres.yaml](../../examples/postgres.yaml)
+or [hybrid.yaml](../../examples/hybrid.yaml) to `trial.yaml`. Set `dsn_file`
+to a protected file, change the hybrid path to `data/hybrid.db` if applicable,
+replace `server` and add `auth` as follows:
+
+```yaml
+server:
+  listen: "127.0.0.1:9093"
+auth:
+  default: {type: none}
+```
+
+Run `./alertforge serve --config trial.yaml` from the extracted archive.
+For network access, use [authenticated policies](#access-policies) instead.
 
 ## Optional Grafana demo
 
@@ -92,15 +112,8 @@ The globe menu switches between browser time (default) and UTC. This changes
 timestamps and date-time inputs together. Filters and API requests preserve
 the same instants. Enter ambiguous daylight-saving times in UTC. Daily
 event summaries and their date filters always use UTC calendar days.
-For a local trial, add these policies to the
-loopback configuration before starting the server:
-
-```yaml
-auth:
-  ui: {type: none}
-  api: {type: none}
-  ingest: {type: none, source_id: example}
-```
+The bundled loopback configuration enables UI, reads and ingestion without
+credentials. Local alerts use the source `anonymous`.
 
 Open [Overview](http://127.0.0.1:9093/ui/overview). Use Ctrl+K or Cmd+K
 to find a section, an exact alert name or an occurrence UUID. In Alerts,
@@ -129,10 +142,8 @@ apiVersion: alertforge.io/v1alpha1
 kind: Configuration
 server:
   listen: "127.0.0.1:9093"
-storage:
-  state:
-    driver: sqlite
-    path: data/alertforge.db
+auth:
+  default: {type: none}
 ```
 
 Use an IPv4 or bracketed IPv6 address and a port from 1 to 65535.
@@ -393,7 +404,7 @@ The CLI opens existing stores read-only and requires the current schema:
 ```sh
 ./bin/alertforge replay --config alertforge.yaml \
   --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z \
-  --source example --label severity=critical
+  --source anonymous --label severity=critical
 ```
 
 The equivalent read API call for a local anonymous trial:
@@ -402,7 +413,7 @@ The equivalent read API call for a local anonymous trial:
 curl -fsSG http://127.0.0.1:9093/api/v1/replay \
   --data-urlencode from=2026-01-01T00:00:00Z \
   --data-urlencode to=2026-01-02T00:00:00Z \
-  --data-urlencode source=example --data-urlencode label=severity=critical
+  --data-urlencode source=anonymous --data-urlencode label=severity=critical
 ```
 
 Both return JSON format version 1. `initial` holds the last firing snapshot
@@ -555,7 +566,7 @@ the hybrid database and retains history across restarts.
 
 ### Persistence
 
-Omitting `storage` selects the SQLite configuration above. `serve` applies
+Omitting `storage` selects SQLite at `data/alertforge.db`. `serve` applies
 embedded migrations automatically for SQLite and PostgreSQL 17+. Use one
 role that can create and own objects in the target schema. Concurrent
 replicas serialize migrations. A current PostgreSQL schema needs no DDL.

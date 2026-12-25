@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-rc.1
 
-The first public release targets **v0.1.0**. The earlier passive history
-build with the same version was an unpublished development milestone.
+First release candidate for **v0.1.0**. Start the extracted binary with
+`./alertforge serve` and open <http://127.0.0.1:9093/>. The bundled
+configuration enables anonymous local access with SQLite and no delivery.
 
 ### Alertmanager compatibility
 
@@ -54,7 +55,11 @@ build with the same version was an unpublished development milestone.
   with autonomous SQLite replicas. Gossip replicates current alert and
   incident state, silences and delivery receipts. Monitor clock skew and
   deferred updates with `alertforge_gossip_clock_skew_total`.
-- Include a [Helm chart](docs/guides/helm.md), [Grafana provisioning](docs/guides/grafana.md),
+- Build Linux amd64 and arm64 container images under a shared index.
+  The [Helm chart](docs/guides/helm.md) generates configuration from values,
+  supports existing Secrets or CSI mounts and offers single and HA profiles.
+  The old preview migration Job and Secret-based server config are retired.
+- Include the chart, [Grafana provisioning](docs/guides/grafana.md),
   OpenAPI contract, example rules and notification templates in binary archives.
 
 ### Access and upgrades
@@ -67,6 +72,7 @@ build with the same version was an unpublished development milestone.
 - Basic users require bcrypt cost **10–14**. Regenerate weaker hashes before
   upgrading. Update `golang.org/x/net` to v0.64.0 for GO-2026-7051 and
   check Go and npm advisories in CI.
-- Storage starts at **schema 1**. SQLite migrates on startup. PostgreSQL and
-  hybrid installations require explicit migration. Follow the [upgrade and
+- Storage starts at **schema 1**. SQLite and PostgreSQL 17+ migrate on
+  startup. Hybrid History initializes in the background. Set `auto_migrate: false`
+  on PostgreSQL for a separately managed schema. Follow the [upgrade and
   rollback instructions](docs/guides/install.md#storage-upgrades-and-rollback).

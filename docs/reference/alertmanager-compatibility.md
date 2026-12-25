@@ -50,8 +50,8 @@ The [matrix tests](../../backend/internal/delivery/matrix_test.go) enumerate all
 cover Pushover over TLS, Telegram and webhook sends, including selected errors
 and fan-out. Slack thread references are process-local.
 
-In the historical standalone webhook comparison (`git show 594d8b9:test/benchmarks/live.md`),
-AlertForge `d918b247d7c3` (recorded as `cfa233d`)
+In the historical standalone webhook comparison (`git show 4feac08fca93:test/benchmarks/live.md`),
+AlertForge `108ab58c533c` (recorded as `cfa233d`)
 and v0.35.1 both delivered 2,000/2,000 firing and 1,200/1,200 resolved
 identities in the mixed trial. At 50,000 alerts, all firing groups arrived
 in 54.80 s with default AlertForge spacing versus 2.28 s upstream (14.23 s
