@@ -54,7 +54,9 @@ copies and set the HTTPS URL. Active alerts can notify on startup.
 
 Confirm context, namespace, registry access and database target. Run the
 following only for installation, with no writers. Stop on failure. The
-chart does not run migrations.
+chart defaults to manual migration. To have Helm run the migration instead,
+follow the [optional PostgreSQL hook instructions](../../../docs/guides/helm.md#optional-postgresql-migration-hook)
+and skip the manual `migrate` command below.
 
 ```sh
 image=registry.example.test/monitoring/alertforge:build-001

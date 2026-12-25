@@ -52,10 +52,9 @@ as a second key. Prepare separate protected directories `migration` and
 `runtime`, each containing that configuration and its own `postgres-dsn`
 file pointing at the same database. Only the migration role needs DDL.
 
-**Run the migration once as an operator before starting any replicas.**
+By default, **run the migration once as an operator before starting any replicas.**
 Use the target image on a trusted host with database access and files
-readable by UID 65532. Stop on any failure. No Helm hook or init container
-runs migrations.
+readable by UID 65532. Stop on any failure.
 
 ```sh
 docker run --rm --read-only -v "$PWD/migration:/run/secrets:ro" \
@@ -69,11 +68,38 @@ helm install shared deploy/helm/alertforge -n alerts --wait \
   --set monitoring.podAnnotations=true
 ```
 
+### Optional PostgreSQL migration hook
+
+Instead of running `migrate` manually, pre-create both Secrets in the release
+namespace. The migration Secret must contain `alertforge.yaml` (the storage-only
+PostgreSQL example is sufficient), `postgres-dsn` and any referenced CA files.
+Both DSNs must target the same database and schema. Grant the runtime role
+access to future tables and sequences through the migrator's default privileges
+before installation. Keep DDL credentials out of the runtime Secret.
+
+```yaml
+storage:
+  driver: postgres
+existingSecret: af-runtime-v1
+migrations:
+  enabled: true
+  existingSecret: af-migration-v1
+```
+
+With these values, `helm install` and `helm upgrade` run a single `pre-install,pre-upgrade`
+Job using the target image. Helm waits for success before applying the Deployment.
+The Job has a 180-second deadline and no retries. Successful Jobs are deleted;
+inspect a failed `af-<release>-schema` Job before retrying, as the next hook
+replaces it. A failure blocks the rollout but cannot undo committed SQL.
+Keep the migration Secret available for upgrades. No hook runs on rollback.
+The hook does not stop existing writers: for incompatible schema changes,
+drain them and verify backups **before** invoking Helm.
+
 Replica count alone does not guarantee failover. Test concurrent workers
 and pod loss with the selected build. Browser sessions are process-local.
 Before a schema upgrade, pause senders, stop all old writers, take a
-[verified backup](backup.md), migrate PostgreSQL and then run `helm upgrade`
-with the complete target values. Helm rollback cannot undo database changes;
+[verified backup](backup.md), then run `helm upgrade` with the complete target
+values. If the hook is disabled, migrate first. Helm rollback cannot undo database changes;
 restore compatible data and configuration before restarting an older image.
 Changing drivers requires [offline transfer](transfer.md).
 

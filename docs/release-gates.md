@@ -4,6 +4,7 @@ The current build is a development preview. A passing local suite verifies
 the recorded expectations, including known differences. It does not qualify
 the build for publication. The [roadmap](roadmap.md#release-gates) and
 [versioned comparison](reference/alertmanager-compatibility.md) define the public gate.
+See the [0.1.0-rc.1 run](reference/rc-0.1.0-1.md) for observed results.
 
 ## Supported contracts
 

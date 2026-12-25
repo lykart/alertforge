@@ -15,6 +15,10 @@ storage:
 # Mount all keys, including alertforge.yaml and any referenced files.
 # Required for postgres. Otherwise the image includes a SQLite configuration.
 existingSecret: ""
+# PostgreSQL only. Pre-create a separate Secret with the migration config and DSN.
+migrations:
+  enabled: false
+  existingSecret: ""
 monitoring:
   podAnnotations: false
 resources: {}

@@ -1,3 +1,7 @@
+{{- define "alertforge.image" -}}
+{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- end -}}
+
 {{- define "alertforge.name" -}}
 {{- printf "af-%s" .Release.Name -}}
 {{- end -}}
