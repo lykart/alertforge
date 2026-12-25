@@ -1,8 +1,1 @@
-apiVersion: alertforge.io/v1alpha1
-kind: Configuration
-server:
-  listen: ":9093"
-storage:
-  state:
-    driver: postgres
-    dsn_file: /run/secrets/postgres-dsn
+../../../examples/postgres.yaml

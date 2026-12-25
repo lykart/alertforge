@@ -28,6 +28,7 @@ jobs:
       - run: go install github.com/go-task/task/v3/cmd/task@v3.55.0
       - run: bash scripts/install-goreleaser.sh
       - run: task check
+      - run: task test:helm
       - run: task test:package
       - run: task website:build
       - run: task test:security:built

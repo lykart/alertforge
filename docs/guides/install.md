@@ -107,8 +107,9 @@ alongside the server configuration.
 For Basic authentication, [regenerate bcrypt hashes below cost 10](../reference/configuration.md#access-policies)
 before upgrading. The server rejects a users file containing any such hash.
 
-SQLite and PostgreSQL migrate on `serve`. For PostgreSQL 17+ see the [shared](../../deploy/compose/configs/postgres.yaml)
-and [hybrid](../../deploy/compose/configs/hybrid.yaml) examples. Supply a protected DSN file
+SQLite and PostgreSQL migrate on `serve`. See the [complete annotated configuration](../../examples/alertforge.full.yaml)
+for all server settings. For PostgreSQL 17+ see the [shared](../../examples/postgres.yaml)
+and [hybrid](../../examples/hybrid.yaml) examples. Supply a protected DSN file
 and a dedicated database. Hybrid installations must preserve both stores
 together. `migrate` changes schemas; it does not transfer data between engines.
 

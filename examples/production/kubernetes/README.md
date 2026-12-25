@@ -1,95 +1,57 @@
-# Kubernetes: shared PostgreSQL
+# Kubernetes deployment profiles
 
-Use the repository's `deploy/helm/alertforge` chart with an existing
-isolated `alerts` namespace and external PostgreSQL 17+ primary. Replace
-the synthetic registry and tag in `values.yaml` with a verified immutable
-build. Size the example resources under representative load. Arrange pod
-spread across failure domains and disruption protection at the platform
-level. The chart provides a ClusterIP Service; terminate HTTPS at a trusted
-ingress, restrict pod traffic and keep `/metrics` private.
+Run from this directory. Start with [values.yaml](values.yaml) for Basic
+UI/API access and independent Bearer tokens for ingest and metrics. Add one
+storage profile, then optional overlays in order. Later files override earlier
+ones. Storage profiles alone do not enable ingest or the UI.
 
-## Offline checks
+| Storage profile | Replicas | Required storage |
+|---|---:|---|
+| [SQLite](values-sqlite.yaml) | 1 | Retained PVC or existing claim |
+| [Hybrid](values-hybrid.yaml) | 1 | PVC plus `history-dsn` |
+| [PostgreSQL single](values-postgres-single.yaml) | 1 | `postgres-dsn` |
+| [PostgreSQL HA](values-postgres-ha.yaml) | 3 | Shared `postgres-dsn`, spread and disruption budget |
 
-Run from this directory. If copying it, set `chart` to the chart location.
+Use an external PostgreSQL 17+ primary. Prepare `af-runtime-v1` in the
+target namespace with the relevant DSN, `users.yaml` (username to bcrypt
+hash map), `ingest-token` and `metrics-token`. Use independent random tokens.
+For [Vault CSI](values-vault-csi.yaml), apply that overlay last and provide
+the same files through an existing SecretProviderClass and service account.
+
+| Optional overlay | Behavior |
+|---|---|
+| [Shadow](values-shadow.yaml) | Plan notifications without delivery. |
+| [Test](values-test.yaml) | Add after shadow to exercise the local sink. |
+| [Live](values-live.yaml) | Use instead of shadow. Mount [routes.yaml](routes.yaml), [receivers.yaml](receivers.yaml), `telegram-token` and `telegram-chat` with the runtime files. Set the real external URL. |
+| [Companion](values-companion.yaml) | Poll an existing Alertmanager using `companion-token`. Replace the URL. |
+| [Gateway](values-gateway.yaml) | Add after common and shadow values. Replace the URL and provide `gateway-token`. **Forwards real alerts even in shadow.** |
+
+## Render and install
+
+Set `IMAGE` and `TAG` to a verified repository and immutable tag with digest.
+Check the namespace, context, access to the primary, credentials and resource
+limits before installing. This example starts without external delivery.
 
 ```sh
 chart=../../../deploy/helm/alertforge
-helm lint "$chart" -f values.yaml
-helm template shared "$chart" -n alerts -f values.yaml
-../../../bin/alertforge validate --config alertforge.yaml
+set -- -f values.yaml -f values-postgres-ha.yaml -f values-shadow.yaml \
+  --set-string image.repository="${IMAGE:?}" --set-string image.tag="${TAG:?}"
+helm lint --strict "$chart" "$@"
+helm template shared "$chart" -n alerts "$@"
+helm install shared "$chart" -n alerts "$@" --wait
+kubectl -n alerts rollout status deployment/af-shared
+kubectl -n alerts get pods -l app.kubernetes.io/instance=shared -o wide
 ```
 
-Check for three replicas, `af-runtime-v1` and the target image. Helm cannot
-verify credentials or schema compatibility.
+Verify readiness and metrics on every pod, one leader and a synthetic
+alert's timeline and shadow plan. Check failover before routing real traffic.
+See the [Helm guide](../../../docs/guides/helm.md) for upgrades and recovery.
 
-## Start
-
-Prepare files outside source control on a trusted operator host. Allow
-UID 65532 to read the runtime directory. Use one application role with
-permission to create and own objects in its dedicated schema and
-direct or session-pooled connections with TLS `verify-full`. Budget eight
-connections per pod. The server initializes PostgreSQL on startup.
+[Full reference](values-full.yaml) is standalone. Replace the example image,
+registry credentials, TLS host, CA ConfigMap and Secret names. It assumes
+an installed monitoring operator. To simulate Prometheus discovery offline:
 
 ```sh
-umask 077
-mkdir runtime
-cp alertforge.yaml runtime/
-htpasswd -nB -C 12 operator | sed 's/:/: /' > runtime/users.yaml
-openssl rand -hex -out runtime/ingest-token 32
-openssl rand -hex -out runtime/metrics-token 32
+helm template shared "$chart" -f values-full.yaml \
+  --api-versions monitoring.coreos.com/v1/ServiceMonitor
 ```
-
-Provision `runtime/postgres-dsn` from the
-secret manager. Include any required CA in `runtime/` with the DSN
-referencing its `/run/secrets/` path. Basic protects UI and reads; ingestion
-and scraping use different Bearer tokens. Only probes are anonymous.
-Silence writes, audit and reload are disabled.
-
-**Optional Telegram:** delivery is off by default. Copy `routes.yaml` and
-`receivers.yaml` to `runtime/`. Add `telegram-token` and `telegram-chat`
-(numeric chat ID) to `runtime/`. Uncomment `notifications` in the configuration
-and set the HTTPS URL. Active alerts can notify on startup.
-
-Confirm context, namespace, registry access and database target. Run the
-following for installation. For separate DDL credentials, see the
-[optional PostgreSQL hook](../../../docs/guides/helm.md#optional-postgresql-migration-hook).
-
-```sh
-image=registry.example.test/monitoring/alertforge:build-001
-docker run --rm --read-only -v "$PWD/runtime:/run/secrets:ro" \
-  "$image" validate --config /run/secrets/alertforge.yaml
-kubectl -n alerts create secret generic af-runtime-v1 --from-file=runtime/
-helm install shared "$chart" -n alerts -f values.yaml --wait
-kubectl -n alerts port-forward svc/af-shared 9093:9093
-```
-
-In another terminal check `curl -fsS http://127.0.0.1:9093/readyz` and
-`curl -fsS -u operator http://127.0.0.1:9093/api/v2/alerts`. Configure
-the sender to use `runtime/ingest-token` over HTTPS. Store Secret data
-encrypted at rest and restrict read access.
-
-## Failover
-
-Scrape each pod with the metrics token. Expect three ready endpoints and
-exactly one `alertforge_worker_leader 1`. During a staging drill remove
-the elected pod, verify ingestion through ingress and confirm election on
-a survivor and recovery to three ready pods. Retry transient errors with
-stable timestamps. Delivery can repeat. Database failover requires fencing
-the old primary before promotion; check write access and election again.
-
-## Backup, restore and upgrade
-
-1. Pause senders, record a known timeline, suspend reconciliations and
-   scale `deployment/af-shared` to zero. Wait for all writers to exit.
-2. With protected libpq settings, run `pg_dump -Fc -f backup.dump alertforge`.
-   Save checksums and the encrypted dump off-host. Retain the matching
-   values, image and Secret version separately. Rehearse `pg_restore -1
-   -d restored backup.dump` into an empty isolated database with matching
-   roles. Compare the timeline with delivery blocked.
-3. For backup alone, restore the replica count. For upgrade, prepare a
-   versioned runtime Secret, update `existingSecret` and the image in
-   `values.yaml` and repeat offline checks.
-   Run `helm upgrade shared "$chart" -n alerts -f values.yaml --wait`.
-4. Verify readiness, election and authenticated ingestion before resuming.
-   For rollback, stop new writers and restore compatible data, image and
-   Secret together. Helm rollback cannot reverse database migrations.

@@ -1,0 +1,12 @@
+apiVersion: alertforge.io/v1alpha1
+kind: Configuration
+server:
+  listen: ":9093"
+storage:
+  state:
+    driver: sqlite
+    path: /data/hybrid.db
+  history:
+    driver: postgres
+    dsn_file: /run/secrets/history-dsn
+  max_buffer_bytes: 67108864

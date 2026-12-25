@@ -10,7 +10,7 @@ below apply only to shared PostgreSQL.
 Use PostgreSQL 17+ for **both** State and History in one database. Use one
 application role with permission to create and own objects in its schema.
 Replicas serialize startup migrations on the primary. Run
-`alertforge serve --config deploy/compose/configs/postgres.yaml`
+`alertforge serve --config examples/postgres.yaml`
 on each host. Mount the DSN at the configured path. The example disables
 ingestion and reads: configure [access](access.md) before sending traffic.
 Use identical versions, source mappings, policies, templates, credentials

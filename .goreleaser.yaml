@@ -25,6 +25,9 @@ archives:
       - LICENSE
       - README.md
       - alertforge.yaml
+      - examples/alertforge.full.yaml
+      - examples/postgres.yaml
+      - examples/hybrid.yaml
       - CHANGELOG.md
       - CONTRIBUTING.md
       - docs/openapi.yaml
@@ -42,6 +45,8 @@ archives:
         strip_parent: true
       - docs/images/*.png
       - deploy/helm/alertforge/*.yaml
+      - deploy/helm/alertforge/values.schema.json
+      - deploy/helm/alertforge/README.md
       - deploy/helm/alertforge/templates/*
       - deploy/monitoring/scrape.yaml
       - deploy/monitoring/grafana/dashboards/*.json
@@ -64,14 +69,12 @@ archives:
       - examples/production/*/haproxy.cfg
       - examples/production/gossip-ha/af[123].yaml
       - examples/production/postgres-ha/init.sql
-      - examples/production/kubernetes/values.yaml
+      - examples/production/kubernetes/values*.yaml
       - examples/notifications/README.md
       - examples/notifications/receivers.yaml
       - examples/notifications/templates/telegram.tmpl
       - examples/notifications/templates/incident.tmpl
       - deploy/compose/configs/container.yaml
-      - deploy/compose/configs/hybrid.yaml
-      - deploy/compose/configs/postgres.yaml
 checksum:
   algorithm: sha256
   name_template: checksums.txt

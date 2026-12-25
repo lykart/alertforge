@@ -1,0 +1,151 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "replicaCount", "service", "config", "persistence", "serviceAccount", "metrics", "topologySpread", "ingress", "podDisruptionBudget", "startupProbe", "readinessProbe", "livenessProbe"],
+  "properties": {
+    "global": {"type": "object"},
+    "image": {
+      "type": "object", "additionalProperties": false,
+      "required": ["repository", "pullPolicy"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string"},
+        "pullPolicy": {"enum": ["Never", "IfNotPresent", "Always"]}
+      }
+    },
+    "imagePullSecrets": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {"name": {"$ref": "#/definitions/name"}}}},
+    "replicaCount": {"$ref": "#/definitions/positive"},
+    "config": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "Configuration"},
+        "apiVersion": {"const": "alertforge.io/v1alpha1"},
+        "server": {
+          "type": "object",
+          "properties": {
+            "listen": {"type": "string"}, "internal_listen": {"type": "string"},
+            "tls": {"type": "object"}, "route_prefix": {"type": "string", "pattern": "^/[a-zA-Z0-9._~/-]*$"},
+            "alertmanager_ingest": {"type": "boolean"}
+          }
+        },
+        "storage": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "state": {
+              "oneOf": [
+                {"$ref": "#/definitions/postgres"},
+                {
+                  "type": "object", "additionalProperties": false,
+                  "properties": {"driver": {"const": "sqlite"}, "path": {"type": "string", "pattern": "^/data/.+"}}
+                }
+              ]
+            },
+            "history": {"$ref": "#/definitions/postgres"},
+            "max_buffer_bytes": {"$ref": "#/definitions/positive"}
+          },
+          "dependencies": {"max_buffer_bytes": ["history"]}
+        },
+        "auth": {"type": "object", "properties": {"default": {"type": "object"}, "probes": {"type": "object"}}},
+        "roles": {"type": "array"}, "oidc": {"type": "object"}, "sources": {"type": "array"},
+        "retention": {"type": "object"}, "incidents": {"type": "object"},
+        "notifications": {
+          "type": "object", "required": ["policy_file"],
+          "properties": {"mode": {"enum": ["shadow", "test", "live"]}},
+          "if": {"required": ["mode"], "properties": {"mode": {"const": "live"}}},
+          "then": {"required": ["receivers_file"]},
+          "else": {"not": {"required": ["receivers_file"]}}
+        },
+        "gateway": {"type": "object"}, "companion": {"type": "object"},
+        "cluster": {"type": "object"}, "event_stale_after": {"type": "string"}
+      }
+    },
+    "configFiles": {
+      "type": "object", "additionalProperties": {"type": "string"},
+      "propertyNames": {"pattern": "^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$", "not": {"const": "alertforge.yaml"}}
+    },
+    "existingSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/name"}]},
+    "persistence": {
+      "type": "object", "additionalProperties": false, "required": ["size"],
+      "properties": {
+        "size": {"type": "string", "minLength": 1}, "storageClassName": {"type": "string"}, "existingClaim": {"type": "string"}
+      }
+    },
+    "serviceAccount": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"create": {"type": "boolean"}, "name": {"type": "string"}, "annotations": {"$ref": "#/definitions/strings"}}
+    },
+    "podAnnotations": {"allOf": [{"$ref": "#/definitions/strings"}, {"not": {"required": ["checksum/config"]}}]},
+    "podLabels": {"$ref": "#/definitions/labels"},
+    "resources": {"type": "object"},
+    "nodeSelector": {"$ref": "#/definitions/strings"},
+    "tolerations": {"type": "array", "items": {"type": "object"}},
+    "affinity": {"type": "object"},
+    "topologySpread": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"}, "maxSkew": {"$ref": "#/definitions/positive"},
+        "topologyKey": {"type": "string", "minLength": 1}, "whenUnsatisfiable": {"enum": ["DoNotSchedule", "ScheduleAnyway"]}
+      }
+    },
+    "podDisruptionBudget": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"enabled": {"type": "boolean"}, "minAvailable": {"$ref": "#/definitions/positive"}}
+    },
+    "extraVolumes": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {"name": {"$ref": "#/definitions/volumeName"}}}},
+    "extraVolumeMounts": {"type": "array", "items": {"type": "object", "required": ["name", "mountPath"], "properties": {"name": {"$ref": "#/definitions/volumeName"}, "mountPath": {"type": "string", "pattern": "^/"}}}},
+    "service": {
+      "type": "object", "additionalProperties": false, "required": ["type", "ports"],
+      "properties": {
+        "type": {"enum": ["ClusterIP", "NodePort", "LoadBalancer"]},
+        "annotations": {"$ref": "#/definitions/strings"},
+        "ports": {
+          "type": "object", "additionalProperties": false, "required": ["http"],
+          "properties": {"http": {"$ref": "#/definitions/port"}, "internal": {"$ref": "#/definitions/port"}}
+        }
+      }
+    },
+    "ingress": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"}, "className": {"type": "string"}, "annotations": {"$ref": "#/definitions/strings"},
+        "hosts": {"$ref": "#/definitions/hosts"},
+        "tls": {"type": "array", "items": {"type": "object", "required": ["hosts", "secretName"], "properties": {"hosts": {"$ref": "#/definitions/hosts"}, "secretName": {"$ref": "#/definitions/name"}}}}
+      }
+    },
+    "startupProbe": {"$ref": "#/definitions/probe"},
+    "readinessProbe": {"$ref": "#/definitions/probe"},
+    "livenessProbe": {"$ref": "#/definitions/probe"},
+    "metrics": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"}, "provider": {"enum": ["auto", "prometheus", "victoriametrics"]},
+        "interval": {"type": "string"}, "scrapeTimeout": {"type": "string"},
+        "labels": {"$ref": "#/definitions/labels"}, "existingSecret": {"type": "string"}, "secretKey": {"type": "string", "minLength": 1}
+      }
+    }
+  },
+  "definitions": {
+    "positive": {"type": "integer", "minimum": 1},
+    "strings": {"type": "object", "additionalProperties": {"type": "string"}},
+    "labels": {"allOf": [{"$ref": "#/definitions/strings"}, {"propertyNames": {"not": {"enum": ["app.kubernetes.io/name", "app.kubernetes.io/instance"]}}}]},
+    "name": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"},
+    "volumeName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63, "not": {"enum": ["data", "settings", "credentials-secret"]}},
+    "hosts": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "postgres": {
+      "type": "object", "additionalProperties": false, "required": ["driver", "dsn_file"],
+      "properties": {"driver": {"const": "postgres"}, "dsn_file": {"type": "string", "pattern": "^/.+"}, "auto_migrate": {"type": "boolean"}}
+    },
+    "port": {
+      "type": "object", "additionalProperties": false, "required": ["port", "targetPort"],
+      "properties": {"port": {"type": "integer", "minimum": 1, "maximum": 65535}, "targetPort": {"type": "integer", "minimum": 1, "maximum": 65535}}
+    },
+    "probe": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "initialDelaySeconds": {"type": "integer", "minimum": 0}, "timeoutSeconds": {"$ref": "#/definitions/positive"},
+        "periodSeconds": {"$ref": "#/definitions/positive"}, "failureThreshold": {"$ref": "#/definitions/positive"}
+      }
+    }
+  }
+}

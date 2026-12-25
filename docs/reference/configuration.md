@@ -117,6 +117,10 @@ requests. Clearing them restores the browser login, not a proxy logout.
 ## Configuration
 
 `serve` and `validate` default to `alertforge.yaml` in the working directory.
+The [complete annotated example](../../examples/alertforge.full.yaml) covers every
+server setting. Run `alertforge validate --config examples/alertforge.full.yaml`
+from the repository or release root. The active example uses loopback,
+anonymous access, a separate SQLite file and shadow routing.
 The file must contain one YAML document, at most 1 MiB. Non-string keys, unknown fields,
 duplicate keys and unsupported versions are rejected.
 
@@ -169,7 +173,7 @@ then `task test:web` to exercise the embedded UI with ephemeral certificates.
 
 Without `auth` or `sources`, ingestion, UI and reads are disabled and operational endpoints
 are open. An explicit `auth.default` applies to every group except
-silence writes and audit reads. Each group can specify a complete policy:
+silence writes, audit reads and reload. Each group can specify a complete policy:
 
 | Group | Routes |
 |---|---|
@@ -177,6 +181,7 @@ silence writes and audit reads. Each group can specify a complete policy:
 | `api` | `GET /api/v2/alerts`, `GET /api/v2/receivers`, `GET /api/v1/alerts`, detail, timeline, incidents, notifications, silences, suppression, policies, sources, system, overview and replay; temporary `POST /api/v1/rules/*`, `POST /api/v1/correlation`, `POST /api/v1/correlation/compare`, `POST /api/v1/routing/compare` and `POST /api/v1/routing/trace` simulations |
 | `silences` | Create, edit and expire silences. Disabled unless explicitly configured. |
 | `audit` | `GET /api/v1/audit`, `GET /api/v1/audit/events` and the System audit log. Disabled unless explicitly configured. |
+| `reload` | `POST /-/reload` for policy and receiver changes. Disabled unless explicitly configured. |
 | `ui` | `GET /ui/` and its assets |
 | `metrics` | `GET /metrics` |
 | `probes` | GET and HEAD on `/healthz`, `/readyz` and aliases `/-/healthy`, `/-/ready` |
@@ -243,7 +248,7 @@ that address**. The read API and UI stay on `listen` when enabled. Without an
 internal listener, all routes use `listen`. Restrict access to the
 internal port at the network layer. `none` works in any environment and
 uses a fixed source (`anonymous` by default), ignoring claimed identities.
-`auth.default: {type: none}` opens all groups except silence writes and audit reads.
+`auth.default: {type: none}` opens all groups except silence writes, audit reads and reload.
 
 ### Ingestion
 
@@ -562,7 +567,7 @@ compatible schema. For hybrid storage use `storage.history.auto_migrate`
 instead. This option does not affect explicit `migrate` or SQLite.
 `validate` checks YAML offline; `migrate` and `serve` read `dsn_file` at
 runtime. Supply a PostgreSQL connection string in a protected file.
-See the [PostgreSQL](../../deploy/compose/configs/postgres.yaml) and [hybrid](../../deploy/compose/configs/hybrid.yaml)
+See the [PostgreSQL](../../examples/postgres.yaml) and [hybrid](../../examples/hybrid.yaml)
 examples. Omit `storage.history` to keep state and history together.
 
 In hybrid mode AlertForge accepts local state changes during history outages.

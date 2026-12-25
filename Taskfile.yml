@@ -62,7 +62,7 @@ tasks:
     deps: [build]
     desc: Validate the local and container configurations
     cmds:
-      - for config in alertforge.yaml deploy/compose/configs/container.yaml deploy/compose/configs/dev.yaml deploy/compose/configs/postgres.yaml deploy/compose/configs/hybrid.yaml deploy/compose/configs/monitoring.yaml; do bin/alertforge validate --config "$config" || exit 1; done
+      - for config in alertforge.yaml examples/alertforge.full.yaml examples/postgres.yaml examples/hybrid.yaml deploy/compose/configs/container.yaml deploy/compose/configs/dev.yaml deploy/compose/configs/monitoring.yaml; do bin/alertforge validate --config "$config" || exit 1; done
       - bin/alertforge check-rules --rules examples/rules/baseline.yaml
       - bin/alertforge check-rules --rules examples/rules/candidate.yaml --fixtures examples/rules/tests.yaml
       - bin/alertforge correlate --policy examples/rules/correlation.yaml --check

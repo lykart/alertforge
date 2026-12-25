@@ -1,0 +1,14 @@
+# All replicas connect to the same writable PostgreSQL 17+ primary.
+replicaCount: 3
+existingSecret: af-runtime-v1
+config:
+  storage:
+    state: {driver: postgres, dsn_file: /run/secrets/postgres-dsn}
+topologySpread:
+  enabled: true
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2
+resources:
+  requests: {cpu: 250m, memory: 256Mi}
+  limits: {memory: 1Gi}

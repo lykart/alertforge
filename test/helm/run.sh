@@ -2,6 +2,9 @@
 set -eu
 cd "$(dirname "$0")/../.."
 chart=deploy/helm/alertforge
+examples=examples/production/kubernetes
+vm=operator.victoriametrics.com/v1beta1/VMServiceScrape
+prom=monitoring.coreos.com/v1/ServiceMonitor
 
 render() {
     manifest=$(helm template demo "$chart" "$@")
@@ -22,11 +25,17 @@ excludes() {
 }
 
 reject() {
-    if manifest=$(helm template demo "$chart" --set "$1" 2>&1); then
-        echo "Unexpected success: $1" >&2
+    expected=$1
+    shift
+    if manifest=$(helm template demo "$chart" "$@" 2>&1); then
+        echo "Unexpected success: $*" >&2
         exit 1
     fi
-    contains "$2"
+    contains "$expected"
+}
+
+checksum() {
+    printf '%s\n' "$manifest" | awk '/checksum\/config:/ {print $2}'
 }
 
 helm lint --strict "$chart"
@@ -35,59 +44,97 @@ contains 'kind: PersistentVolumeClaim'
 contains 'helm.sh/resource-policy: keep'
 contains 'claimName: "af-demo"'
 contains 'type: Recreate'
-contains 'replicas: 1'
-contains 'mountPath: /data'
+contains 'path: /data/alertforge.db'
 contains 'type: ClusterIP'
 contains 'readOnlyRootFilesystem: true'
 contains 'automountServiceAccountToken: false'
 contains 'path: /readyz'
 contains 'path: /healthz'
-excludes 'prometheus.io/scrape'
-excludes 'kind: Job'
-
-render --set storage.sqlite.existingClaim=restored,existingSecret=custom
-contains 'claimName: "restored"'
-contains 'secretName: "custom"'
-excludes 'kind: PersistentVolumeClaim'
-
-pg=storage.driver=postgres,replicaCount=3,existingSecret=runtime,monitoring.podAnnotations=true
-helm lint --strict "$chart" --set "$pg"
-render --set "$pg"
-contains 'replicas: 3'
-contains 'secretName: "runtime"'
-contains '/run/secrets/alertforge.yaml'
-contains 'prometheus.io/path: "/metrics"'
+contains 'startupProbe:'
+contains 'kind: ConfigMap'
+contains '/etc/alertforge/alertforge.yaml'
 excludes 'kind: Secret'
-excludes 'kind: PersistentVolumeClaim'
-excludes 'mountPath: /data'
-excludes 'migrate'
-excludes 'initContainers:'
+excludes 'kind: Ingress'
 excludes 'kind: Job'
+initial=$(checksum)
+test -n "$initial"
 
-hook="$pg,migrations.enabled=true,migrations.existingSecret=migrator,image.repository=registry.example.test/af,image.tag=rc1"
-helm lint --strict "$chart" --set "$hook"
-for mode in install upgrade; do
-    set -- --set "$hook"
-    if [ "$mode" = upgrade ]; then set -- "$@" --is-upgrade; fi
-    render "$@" --show-only templates/migrate.yaml
-    contains 'kind: Job'
-    contains 'helm.sh/hook: pre-install,pre-upgrade'
-    contains 'helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded'
-    contains 'args: [migrate, --config, /run/secrets/alertforge.yaml]'
-    contains 'image: "registry.example.test/af:rc1"'
-    contains 'secretName: "migrator"'
-    excludes 'secretName: "runtime"'
-    render "$@" --show-only templates/deployment.yaml
-    contains 'image: "registry.example.test/af:rc1"'
-    contains 'secretName: "runtime"'
-    excludes 'secretName: "migrator"'
-done
+render -f "$examples/values-sqlite.yaml" --set persistence.existingClaim=restored
+contains 'claimName: "restored"'
+excludes 'kind: PersistentVolumeClaim'
+render -f "$examples/values-hybrid.yaml"
+contains 'kind: PersistentVolumeClaim'
+contains 'dsn_file: /run/secrets/history-dsn'
+contains 'type: Recreate'
 
-reject migrations.enabled=true 'migrations require storage.driver=postgres'
-reject "$pg,migrations.enabled=true" 'migrations require a separate migrations.existingSecret'
-reject "$pg,migrations.enabled=true,migrations.existingSecret=runtime" 'migrations require a separate migrations.existingSecret'
+single="$examples/values-postgres-single.yaml"
+ha="$examples/values-postgres-ha.yaml"
+render -f "$single" --set config.storage.state.auto_migrate=false
+contains 'replicas: 1'
+contains 'auto_migrate: false'
+excludes 'kind: PersistentVolumeClaim'
+excludes 'kind: PodDisruptionBudget'
+excludes 'mountPath: /data'
+excludes 'kind: Job'
+test "$initial" != "$(checksum)"
 
-reject replicaCount=2 'sqlite requires replicaCount=1'
-reject storage.driver=postgres 'postgres requires existingSecret'
-reject storage.driver=unknown 'storage.driver must be sqlite or postgres'
-reject "$pg,replicaCount=0" 'replicaCount must be a positive integer'
+helm lint --strict "$chart" -f "$examples/values.yaml" -f "$ha" -f "$examples/values-shadow.yaml"
+render -f "$examples/values.yaml" -f "$ha" -f "$examples/values-shadow.yaml"
+contains 'replicas: 3'
+contains 'mode: shadow'
+contains 'secretName: "af-runtime-v1"'
+contains 'topologySpreadConstraints:'
+contains 'kind: PodDisruptionBudget'
+excludes 'kind: PersistentVolumeClaim'
+excludes 'kind: Job'
+shadow=$(checksum)
+render --is-upgrade -f "$examples/values.yaml" -f "$ha" -f "$examples/values-shadow.yaml" --set-string 'configFiles.routes\.yaml=updated'
+test "$shadow" != "$(checksum)"
+render -f "$ha" -f "$examples/values-vault-csi.yaml"
+contains 'serviceAccountName: "alertforge-reader"'
+contains 'driver: secrets-store.csi.k8s.io'
+excludes 'secretName: "af-runtime-v1"'
+render -f "$examples/values-shadow.yaml" -f "$examples/values-test.yaml"
+contains 'mode: test'
+render -f "$examples/values-live.yaml"
+contains 'mode: live'
+render -f "$examples/values-companion.yaml"
+contains 'source_id: am-default'
+render -f "$examples/values.yaml" -f "$examples/values-shadow.yaml" -f "$examples/values-gateway.yaml"
+contains 'gateway:'
+
+full="$examples/values-full.yaml"
+render -f "$full" --api-versions "$prom"
+contains 'kind: Ingress'
+contains 'path: "/alerts"'
+contains 'kind: ServiceAccount'
+contains 'kind: ServiceMonitor'
+contains 'port: internal'
+contains 'internal_listen: :9094'
+contains 'path: /metrics'
+contains 'name: "af-scrape-v1"'
+excludes 'kind: VMServiceScrape'
+render -f "$full" --api-versions "$vm" --api-versions "$prom"
+contains 'kind: VMServiceScrape'
+excludes 'kind: ServiceMonitor'
+render -f "$full" --api-versions "$vm" --api-versions "$prom" --set metrics.provider=prometheus
+contains 'kind: ServiceMonitor'
+render --set config.server.route_prefix=/af,metrics.enabled=true --api-versions "$vm"
+contains 'path: /af/readyz'
+contains 'path: /af/metrics'
+
+reject 'sqlite requires replicaCount=1' --set replicaCount=2
+reject 'sqlite requires replicaCount=1' -f "$examples/values-hybrid.yaml" --set replicaCount=2
+reject 'requires a DSN' -f "$single" --set-string existingSecret=
+reject 'requires a DSN' -f "$single" --set config.storage.state.dsn_file=/unmounted/pg
+reject 'requires the selected' --set metrics.enabled=true
+reject 'requires the selected' --api-versions "$vm" --set metrics.enabled=true,metrics.provider=prometheus
+reject 'must be less than replicaCount' --set podDisruptionBudget.enabled=true
+reject 'internal port requires' -f "$full" --api-versions "$vm" --set service.type=LoadBalancer
+reject 'duplicate or reserved' --set 'extraVolumes[0].name=extra,extraVolumeMounts[0].name=extra,extraVolumeMounts[0].mountPath=/data'
+reject 'schema' --set-string metrics.enabled=false
+reject 'schema' --set replicaCount=0
+reject 'schema' --set storage.driver=postgres
+reject 'schema' --set migrations.enabled=true
+reject 'schema' --set config.storage.state.driver=postgres
+reject 'schema' --set-string 'configFiles.alertforge\.yaml=overwrite'

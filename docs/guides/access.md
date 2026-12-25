@@ -98,7 +98,7 @@ that policy. Anonymous policies cannot have roles.
 OIDC requires explicit UI and API roles. It is not accepted for ingestion,
 metrics, probes or the default. In OIDC mode administrative policies can
 be omitted, use OIDC roles or explicitly use `none` for public access.
-`auth.silences` and `auth.audit` never inherit `auth.default`.
+`auth.silences`, `auth.audit` and `auth.reload` never inherit `auth.default`.
 
 ## Administrative history
 

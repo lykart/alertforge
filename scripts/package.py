@@ -61,13 +61,15 @@ def build(repo, version):
         with tarfile.open(archive) as package:
             names = set(package.getnames())
             check_links(package, names)
-            required = {"alertforge", "alertforge.yaml", "LICENSE", "docs/guides/install.md", "docs/openapi.yaml",
+            required = {"alertforge", "alertforge.yaml", "examples/alertforge.full.yaml", "examples/postgres.yaml",
+                        "examples/hybrid.yaml", "LICENSE", "docs/guides/install.md", "docs/openapi.yaml",
                          "docs/guides/ha.md", "docs/guides/access.md", "docs/guides/transfer.md", "docs/guides/helm.md",
                          "docs/images/overview.png", "docs/images/incidents.png", "docs/images/replay.png",
                          "docs/images/correlation.png", "docs/images/routing.png", "docs/images/comparison.png",
                          "docs/reference/configuration.md", "frontend/src/routing-example.yaml",
                          "docs/benchmarks/performance.md", "examples/migration/alertmanager.yaml",
                          "deploy/helm/alertforge/Chart.yaml", "deploy/helm/alertforge/templates/_helpers.tpl",
+                         "deploy/helm/alertforge/values.schema.json", "deploy/helm/alertforge/README.md",
                          "examples/rules/suppression.yaml", "examples/rules/candidate.yaml",
                          "examples/rules/tests.yaml", "examples/integrations/local.yaml",
                          "examples/notifications/receivers.yaml", "examples/notifications/templates/telegram.tmpl",
@@ -86,6 +88,8 @@ def build(repo, version):
                 if subprocess.check_output([binary, "version"], cwd=install, text=True).strip() != f"alertforge {version}":
                     raise RuntimeError("Unexpected binary version")
                 subprocess.run([binary, "validate"], cwd=install, check=True)
+                for config in ("alertforge.full", "postgres", "hybrid"):
+                    subprocess.run([binary, "validate", "--config", f"examples/{config}.yaml"], cwd=install, check=True)
                 subprocess.run([binary, "check-rules", "--rules", "examples/rules/candidate.yaml",
                                 "--fixtures", "examples/rules/tests.yaml"], cwd=install, check=True)
                 subprocess.run([binary, "migrate"], cwd=install, check=True)

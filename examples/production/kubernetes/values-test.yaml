@@ -1,0 +1,4 @@
+# Apply after values-shadow.yaml to exercise delivery to the local test sink.
+config:
+  notifications:
+    mode: test

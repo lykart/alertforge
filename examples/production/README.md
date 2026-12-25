@@ -5,7 +5,7 @@
 | [Standalone](standalone/) | One SQLite volume. Restore it on a replacement host. |
 | [Gossip HA](gossip-ha/) | Three independent SQLite stores. Current heads converge; history stays local. Preview. |
 | [PostgreSQL HA](postgres-ha/) | Three HTTP replicas, one elected worker group and a shared database. |
-| [Kubernetes](kubernetes/) | Existing Helm chart, three pods and an external PostgreSQL primary. |
+| [Kubernetes](kubernetes/) | Helm profiles for SQLite, hybrid and single or replicated PostgreSQL clients. |
 
 Each directory contains its own application configuration and optional
 Telegram routing. Copy one directory to a private location outside the

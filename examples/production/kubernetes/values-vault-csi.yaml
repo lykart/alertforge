@@ -1,0 +1,16 @@
+# Apply last. The existing SecretProviderClass supplies all referenced credential files.
+existingSecret: ""
+serviceAccount:
+  create: false
+  name: alertforge-reader
+extraVolumes:
+  - name: credentials
+    csi:
+      driver: secrets-store.csi.k8s.io
+      readOnly: true
+      volumeAttributes:
+        secretProviderClass: alertforge-files
+extraVolumeMounts:
+  - name: credentials
+    mountPath: /run/secrets
+    readOnly: true

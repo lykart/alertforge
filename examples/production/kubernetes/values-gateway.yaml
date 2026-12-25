@@ -1,0 +1,9 @@
+# Apply after values.yaml and values-shadow.yaml. Gateway sends even in shadow mode.
+config:
+  gateway:
+    url: https://alertmanager.example.test
+    token_file: /run/secrets/gateway-token
+    sources: [monitoring]
+    alerts: true
+    interval: 30s
+    lease: 2m

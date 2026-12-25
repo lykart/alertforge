@@ -2,23 +2,66 @@ image:
   repository: alertforge
   # Defaults to Chart.appVersion.
   tag: ""
-  pullPolicy: Never
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
 
 replicaCount: 1
-storage:
-  driver: sqlite
-  sqlite:
-    size: 2Gi
-    storageClassName: ""
-    existingClaim: ""
-
-# Mount all keys, including alertforge.yaml and any referenced files.
-# Required for postgres. Otherwise the image includes a SQLite configuration.
+# Generates /etc/alertforge/alertforge.yaml. Never put secrets here.
+config: {}
+# Additional non-sensitive files (routes, templates, policies) in the same directory.
+configFiles: {}
+# Mount credential files under /run/secrets.
 existingSecret: ""
-# PostgreSQL only. Pre-create a separate Secret with the migration config and DSN.
-migrations:
-  enabled: false
-  existingSecret: ""
-monitoring:
-  podAnnotations: false
+persistence:
+  size: 2Gi
+  storageClassName: ""
+  existingClaim: ""
+
+serviceAccount:
+  create: false
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
 resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpread:
+  enabled: false
+  maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: ScheduleAnyway
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+
+extraVolumes: []
+extraVolumeMounts: []
+
+service:
+  type: ClusterIP
+  annotations: {}
+  ports:
+    http: {port: 9093, targetPort: 9093}
+    # internal: {port: 9094, targetPort: 9094}
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts: []
+  tls: []
+
+# The probes and metrics use the internal port when configured.
+startupProbe: {periodSeconds: 2, timeoutSeconds: 1, failureThreshold: 60}
+readinessProbe: {periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 3}
+livenessProbe: {periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 3}
+metrics:
+  enabled: false
+  provider: auto
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+  existingSecret: ""
+  secretKey: metrics-token

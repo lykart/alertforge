@@ -54,8 +54,7 @@ docker pull "$image@$digest"
 [[ "$(docker image inspect -f '{{.Id}}' "$image@$digest")" == "$image_id" ]]
 
 sed -i -e "s|^  repository: alertforge$|  repository: $image|" \
-       -e "s|^  tag: \"\"$|  tag: \"$version@$digest\"|" \
-       -e 's/^  pullPolicy: Never$/  pullPolicy: IfNotPresent/' "$work/chart/values.yaml"
+       -e "s|^  tag: \"\"$|  tag: \"$version@$digest\"|" "$work/chart/values.yaml"
 helm package "$work/chart" --version "$version" --app-version "$version"
 helm lint --strict "$chart"
 helm template demo "$chart" > "$work/rendered.yaml"

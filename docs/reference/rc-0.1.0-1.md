@@ -99,5 +99,25 @@ POST, upgrade, rollback, second upgrade and resolution preserved the
 occurrence ID and fingerprint. Exactly one opening and one resolution
 were recorded in shadow mode. No external delivery was attempted.
 
+### PostgreSQL startup follow-up (`5135ac2`)
+
+The updated Docker Hub image `docker.io/lykart/alertforge:0.1.0-rc.1-5135ac2`
+initializes an empty PostgreSQL 17+ schema from `serve` using one application
+role. No migration Job or second DSN is required. The earlier tags require
+a pre-initialized database.
+
+| Manifest | Digest |
+|---|---|
+| Index | `sha256:c8f45380f30e2666d52d4fb229968c17993d4626ae6959cdcfe938ce272be5a3` |
+| linux/amd64 | `sha256:c7d3034c4802c1a27e8a10c8951a6b1a30ea462aca4b8f20be722a430fca42ce` |
+| linux/arm64 | `sha256:94fe36f0100f718fbc5dcbde392197731040c007320dfa51c377392b722458e8` |
+
+Both platforms passed pull by digest, revision checks, `version` and
+`validate`, including the mounted [annotated configuration](../../examples/alertforge.full.yaml).
+On linux/arm64 two containers shared a fresh PostgreSQL 17 database and
+one non-superuser role. The schema was applied once. Switching between
+`5135ac2` and `5f5ec53` twice preserved the occurrence ID, a single worker
+leader after convergence and exactly one shadow opening and resolution.
+
 Actual Kubernetes install, upgrade and rollback, Prometheus Operator,
 hosted CI and GHCR/Helm OCI publication require separate evidence.

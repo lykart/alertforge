@@ -1,129 +1,79 @@
 # AlertForge on Kubernetes
 
-Chart `0.1.0` is a local preview. Run `sh test/helm/run.sh` from the repository
-root for offline lint and render checks. To package it, run
-`helm package deploy/helm/alertforge`. The chart version and image tag are
-independent; the default tag comes from `appVersion`.
-
-## Single-instance SQLite
-
-Build the matching image and preload `alertforge:0.1.0` on every eligible
-node (`image.pullPolicy: Never`). For a registry, set `image.repository`,
-`image.tag` and `image.pullPolicy=IfNotPresent` to use your verified build.
-The examples assume an existing, network-isolated `alerts` namespace.
+Start with the [profile matrix](../../examples/production/kubernetes/README.md)
+and [chart defaults](../../deploy/helm/alertforge/values.yaml). From the
+repository root, render a three-replica shadow deployment:
 
 ```sh
-docker build --build-arg VERSION=0.1.0 -t alertforge:0.1.0 .
-# Load the image into your cluster's node runtimes before installation.
-helm install demo deploy/helm/alertforge -n alerts --wait
-kubectl -n alerts port-forward svc/af-demo 9093:9093
+chart=deploy/helm/alertforge
+profiles=examples/production/kubernetes
+helm template shared "$chart" -n alerts -f "$profiles/values.yaml" \
+  -f "$profiles/values-postgres-ha.yaml" -f "$profiles/values-shadow.yaml"
 ```
 
-Check `curl -fsS http://127.0.0.1:9093/readyz` in another terminal. The
-[image configuration](../../deploy/compose/configs/container.yaml) disables ingestion, reads
-and UI. Only probes and metrics are open. The Service is ClusterIP; restrict
-pod access with network policy and terminate TLS before exposing any routes.
-Pods run as UID/GID 65532 with a read-only root and no API token.
+Run `task test:helm` for offline checks. Use `helm package "$chart"` to
+package the source chart. Override its local image with a verified build.
+The [release workflow](release.md) pins the published image by digest.
 
-SQLite migrates on startup. The Deployment uses `Recreate` and one replica.
-Use a filesystem supporting SQLite WAL, locking and writable group 65532
-at `/data`. The 2 GiB ReadWriteOnce claim uses the default StorageClass;
-override `storage.sqlite.size` or `storage.sqlite.storageClassName` before
-install. Helm keeps the claim on uninstall. To reuse it after stopping the
-old writer, set `storage.sqlite.existingClaim=af-demo`. ReadWriteOnce does
-not prevent two writers on one node. Never autoscale SQLite or share its
-claim between releases.
+## Configuration and credentials
 
-## External configuration and PostgreSQL
+The chart generates a ConfigMap from `config` and `configFiles`, mounted
+read-only at `/etc/alertforge`. It supplies the API version, kind, listener
+addresses and default SQLite path. Use absolute paths for referenced files.
+See the [server settings](../reference/configuration.md). Helm validates
+the values structure; run `alertforge validate --config /etc/alertforge/alertforge.yaml`
+with the intended image and mounted files to check application semantics.
 
-`existingSecret` names a Secret in the release namespace. All keys mount
-read-only under `/run/secrets`. Include `alertforge.yaml`, any policy files
-and credentials it references. Use absolute paths, `server.listen: ":9093"`
-and anonymous `auth.probes` for kubelet. Configure [access policies](../reference/configuration.md#access-policies)
-before enabling traffic. For custom SQLite keep the database under `/data`.
-Helm cannot check whether a Secret matches `storage.driver`. Validate the
-file offline and change the Secret name on rotation to trigger a rollout.
-Keep credentials out of Helm values and command arguments.
+Keep credentials out of values, ConfigMaps and command arguments. Mount a
+pre-existing Secret with `existingSecret`, or supply a CSI volume and
+service account. The application runs as UID/GID 65532 with a read-only
+root filesystem and no automatic service account token mount. Check file
+access for that identity. Changing a generated file changes the pod checksum.
+Rotate external files using a versioned Secret name or a revision in
+`podAnnotations` to restart all pods.
 
-For multiple replicas use a dedicated external PostgreSQL 17+ database for
-both state and history. All pods need the same configuration and database.
-The [PostgreSQL example](../../deploy/compose/configs/postgres.yaml) expects `postgres-dsn`
-as a second key. Prepare `runtime/alertforge.yaml` and `runtime/postgres-dsn`
-readable by UID 65532. Use one application role with permission to create
-and own objects in its schema. `serve` initializes PostgreSQL automatically;
-concurrent replicas wait on the same migration lock. No Job is required.
+For a fresh installation, replace preview `storage.driver` with
+`config.storage.state.driver`, `storage.sqlite` with `persistence`, and
+`monitoring.podAnnotations` with explicit `podAnnotations` or `metrics`.
+Move the old Secret's server configuration to `config`. The chart no longer
+reads `alertforge.yaml` from a Secret or runs a migration hook.
 
-```sh
-docker run --rm --read-only -v "$PWD/runtime:/run/secrets:ro" \
-  alertforge:0.1.0 validate --config /run/secrets/alertforge.yaml
-kubectl -n alerts create secret generic af-runtime-v1 \
-  --from-file=runtime/alertforge.yaml --from-file=runtime/postgres-dsn
-helm install shared deploy/helm/alertforge -n alerts --wait \
-  --set storage.driver=postgres,existingSecret=af-runtime-v1,replicaCount=3 \
-  --set monitoring.podAnnotations=true
-```
+## Storage and recovery
 
-### Optional PostgreSQL migration hook
+- SQLite and hybrid use `Recreate`, one replica and one ReadWriteOnce PVC.
+  Supply `persistence.existingClaim` for a restored volume. The generated PVC
+  survives uninstall; verify ownership and contents before reuse. Monitor the
+  hybrid export queue and PostgreSQL History independently of readiness.
+- PostgreSQL State needs one writable PostgreSQL 17+ database, no PVC.
+  All replicas share the DSN. `serve` initializes the schema automatically.
+  For restricted DDL, run `alertforge migrate` separately with an owner role
+  and set `config.storage.state.auto_migrate: false` for runtime.
+- The HA profile spreads pods by hostname on a best-effort basis. Verify actual
+  placement and leader failover. A disruption budget covers voluntary evictions,
+  not node loss. Browser sessions are local to each process. Gossip requires
+  separate identities and volumes; use the [Gossip example](../../examples/production/gossip-ha/)
+  instead of scaling a SQLite Deployment.
 
-Only for deployments with separate DDL credentials, pre-create both Secrets in the release
-namespace. The migration Secret must contain `alertforge.yaml` (the storage-only
-PostgreSQL example is sufficient), `postgres-dsn` and any referenced CA files.
-Both DSNs must target the same database and schema. Grant the runtime role
-access to future tables and sequences through the migrator's default privileges
-before installation. Keep DDL credentials out of the runtime Secret and
-set `storage.state.auto_migrate: false` in its `alertforge.yaml`.
+Before incompatible upgrades, pause senders, stop writers and verify a
+[backup](backup.md). Keep the image, values and credential versions with
+the recovery plan. Helm rollback does not revert SQL. Restore compatible
+data before starting an older binary. Use [offline transfer](transfer.md)
+to switch storage drivers.
 
-```yaml
-storage:
-  driver: postgres
-existingSecret: af-runtime-v1
-migrations:
-  enabled: true
-  existingSecret: af-migration-v1
-```
+## Network and monitoring
 
-With these values, `helm install` and `helm upgrade` run a single `pre-install,pre-upgrade`
-Job using the target image. Helm waits for success before applying the Deployment.
-The Job has a 180-second deadline and no retries. Successful Jobs are deleted;
-inspect a failed `af-<release>-schema` Job before retrying, as the next hook
-replaces it. A failure blocks the rollout but cannot undo committed SQL.
-Keep the migration Secret available for upgrades. No hook runs on rollback.
-The hook does not stop existing writers: for incompatible schema changes,
-drain them and verify backups **before** invoking Helm.
+`service.ports.http` controls the public Service and container ports.
+Adding `service.ports.internal` moves ingest, metrics and probes to a second
+unprefixed HTTP listener. Restrict its network access. The Ingress forwards
+only the public port and preserves `config.server.route_prefix`. Without a
+second listener the public route also serves operational endpoints.
+Use the internal listener with public mTLS. Keep `auth.probes.type: none`
+and size `startupProbe` for schema initialization.
 
-Replica count alone does not guarantee failover. Test concurrent workers
-and pod loss with the selected build. Browser sessions are process-local.
-Before a schema upgrade, pause senders, stop all old writers, take a
-[verified backup](backup.md), then run `helm upgrade` with the complete target
-values. Helm rollback cannot undo database changes;
-restore compatible data and configuration before restarting an older image.
-Changing drivers requires [offline transfer](transfer.md).
-
-## Monitor each pod
-
-Use an independent Prometheus with Kubernetes pod discovery. The optional
-annotations require a scraper configured to honor them. Alternatively use
-this job for the `shared` release, without a second annotation-based job:
-
-```yaml
-scrape_configs:
-  - job_name: alertforge
-    kubernetes_sd_configs:
-      - role: pod
-        namespaces:
-          names: [alerts]
-    relabel_configs:
-      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name,
-                        __meta_kubernetes_pod_label_app_kubernetes_io_instance,
-                        __meta_kubernetes_pod_container_port_name]
-        regex: 'alertforge;shared;http'
-        action: keep
-      - source_labels: [__meta_kubernetes_pod_name]
-        target_label: instance
-```
-
-Scrape `/metrics` on each pod, including unready pods, rather than the
-load-balanced Service. Supply scraper credentials if metrics are protected.
-Check `up{job="alertforge"}` per instance, missing targets and available
-replicas against the expected count. Monitor PostgreSQL independently;
-do not sum shared database gauges across replicas.
+`metrics.enabled` creates one scrape resource. `auto` prefers VMServiceScrape
+over ServiceMonitor. Select `victoriametrics` or `prometheus` explicitly
+when both exist. Missing required CRDs fail rendering. Set `metrics.labels`
+to match operator discovery and reference a dedicated token-only Secret via
+`metrics.existingSecret` and `metrics.secretKey`. Scrape each pod and verify
+targets in the operator. For annotation-based discovery use `podAnnotations`
+instead. See [Grafana](grafana.md) for dashboards.

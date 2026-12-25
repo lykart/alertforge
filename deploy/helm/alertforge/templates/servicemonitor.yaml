@@ -1,0 +1,36 @@
+{{- if .Values.metrics.enabled }}
+{{- $metrics := .Values.metrics }}
+{{- $vm := .Capabilities.APIVersions.Has "operator.victoriametrics.com/v1beta1/VMServiceScrape" }}
+{{- $prom := .Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor" }}
+{{- if and $vm (ne $metrics.provider "prometheus") }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+{{- else if and $prom (ne $metrics.provider "victoriametrics") }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+{{- else }}
+{{- fail "metrics.enabled requires the selected VMServiceScrape or ServiceMonitor CRD" }}
+{{- end }}
+metadata:
+  name: {{ include "alertforge.name" . }}
+  labels:
+    {{- include "alertforge.selector" . | nindent 4 }}
+    {{- with $metrics.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "alertforge.selector" . | nindent 6 }}
+  endpoints:
+    - port: {{ include "alertforge.operationalPort" . }}
+      scheme: {{ include "alertforge.operationalScheme" . | lower }}
+      path: {{ include "alertforge.operationalPrefix" . }}/metrics
+      interval: {{ $metrics.interval | quote }}
+      scrapeTimeout: {{ $metrics.scrapeTimeout | quote }}
+      {{- with $metrics.existingSecret }}
+      bearerTokenSecret:
+        name: {{ . | quote }}
+        key: {{ $metrics.secretKey | quote }}
+      {{- end }}
+{{- end }}

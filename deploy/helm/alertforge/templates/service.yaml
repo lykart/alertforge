@@ -4,11 +4,17 @@ metadata:
   name: {{ include "alertforge.name" . }}
   labels:
     {{- include "alertforge.selector" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
-  type: ClusterIP
+  type: {{ .Values.service.type }}
   selector:
     {{- include "alertforge.selector" . | nindent 4 }}
   ports:
-    - name: http
-      port: 9093
-      targetPort: http
+    {{- range $name, $port := .Values.service.ports }}
+    - name: {{ $name }}
+      port: {{ $port.port }}
+      targetPort: {{ $name }}
+    {{- end }}
