@@ -111,7 +111,7 @@ See [historical replay](docs/reference/configuration.md#historical-replay),
 | Run multiple instances | Choose [shared PostgreSQL](docs/guides/ha.md) or [autonomous SQLite replicas](docs/guides/gossip.md). |
 | Deploy on your own infrastructure | Review the [production examples](examples/production/), [installation guide](docs/guides/install.md), [Helm guide](docs/guides/helm.md), and [access policies](docs/reference/configuration.md#access-policies). |
 
-**Release candidate: v0.1.0-rc.1.** Check [Alertmanager compatibility](docs/reference/alertmanager-compatibility.md)
+**[Download v0.1.0](https://github.com/lykart/alertforge/releases/tag/v0.1.0)** · Check [Alertmanager compatibility](docs/reference/alertmanager-compatibility.md)
 and [release checks](docs/release-gates.md) for tested workflows and known gaps.
 
 [Configuration and operations](docs/reference/configuration.md) · [Architecture decisions](docs/adr/) · [Contributing](CONTRIBUTING.md) · [Apache 2.0](LICENSE)

@@ -201,8 +201,7 @@ func TestDeltaMaximumPage(t *testing.T) {
 	})
 	first := start(t, config("first"), a)
 	start(t, config("second", first.Addresses()["first"]), b)
-	// Allow for race instrumentation on shared runners processing incompressible data.
-	await(t, 2*time.Minute, func() bool { return a.read(1) && b.has(page) })
+	await(t, 30*time.Second, func() bool { return a.read(1) && b.has(page) })
 }
 
 func TestPageCompression(t *testing.T) {

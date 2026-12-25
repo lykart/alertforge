@@ -1,8 +1,8 @@
 # Changelog
 
-## v0.1.0-rc.1
+## v0.1.0
 
-First release candidate for **v0.1.0**. Start the extracted binary with
+First public release of AlertForge. Start the extracted binary with
 `./alertforge serve` and open <http://127.0.0.1:9093/>. The bundled
 configuration enables anonymous local access with SQLite and no delivery.
 

@@ -1,6 +1,6 @@
 # Install AlertForge
 
-The examples use `0.1.0-rc.1`. Substitute the version of
+The examples use `0.1.0`. Substitute the version of
 your archive. The binary includes the web console.
 
 For SQLite or hybrid storage use one instance with a persistent writable data directory. No external
@@ -14,16 +14,16 @@ trusted release. From the directory containing both files, run the following
 in a POSIX shell, changing the filename for your platform:
 
 ```sh
-archive=alertforge_0.1.0-rc.1_linux_amd64.tar.gz
+archive=alertforge_0.1.0_linux_amd64.tar.gz
 grep -F "  $archive" checksums.txt | shasum -a 256 -c -
-mkdir alertforge-0.1.0-rc.1
-tar -xzf "$archive" -C alertforge-0.1.0-rc.1
-cd alertforge-0.1.0-rc.1
+mkdir alertforge-0.1.0
+tar -xzf "$archive" -C alertforge-0.1.0
+cd alertforge-0.1.0
 ./alertforge version
 ./alertforge validate
 ```
 
-Expect `OK` before extraction and `alertforge 0.1.0-rc.1` after it. Use
+Expect `OK` before extraction and `alertforge 0.1.0` after it. Use
 `sha256sum -c -` instead of `shasum -a 256 -c -` on Linux if needed.
 
 ## First observation
@@ -69,7 +69,7 @@ Load the matching image archive with `docker load -i IMAGE.tar.gz` after
 checking its checksum, or build from the matching source checkout:
 
 ```sh
-docker build --build-arg VERSION=0.1.0-rc.1 -t alertforge:0.1.0-rc.1 .
+docker build --build-arg VERSION=0.1.0 -t alertforge:0.1.0 .
 ```
 
 The image runs as UID/GID 65532 and has no shell. Its built-in configuration
@@ -79,7 +79,7 @@ configuration from the extracted archive or source checkout:
 ```sh
 docker run --rm --name alertforge-trial --read-only \
   -p 127.0.0.1:9093:9093 -v alertforge-trial:/data \
-  -v "$PWD/deploy/compose/configs/dev.yaml:/alertforge.yaml:ro" alertforge:0.1.0-rc.1
+  -v "$PWD/deploy/compose/configs/dev.yaml:/alertforge.yaml:ro" alertforge:0.1.0
 ```
 
 Stop the host process first. Keep the trial on an isolated network; peer

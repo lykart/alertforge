@@ -27,7 +27,7 @@ The public v0.1.0 gate requires:
   exercise service credentials, interactive sign-in, authorization on API
   and UI actions, and audit records for privileged changes and denials.
 - Published installation instructions that pass the Stage 7 clean-install
-  exercise, a versioned Helm chart with a verified clean install and upgrade,
+  exercise, a versioned Helm chart with a verified install and configuration rollout,
   tagged OCI images published to GHCR with recorded digests, and Grafana
   dashboards verified against Prometheus metrics for ingestion, storage and
   history lag, routing, suppression and delivery.

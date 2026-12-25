@@ -14,7 +14,7 @@ visibility separately before announcing public availability.
    and preview database upgrade paths. Use the Kubernetes acceptance scope
    for the selected version. Review the workflow and scripts at the exact release commit.
 2. From a clean checkout, run `task test:package` and optionally
-   `task release:local VERSION=0.1.0-rc.1`. These use committed files in a
+   `task release:local VERSION=0.1.0`. These use committed files in a
    disposable clone. The local release directory includes a native Linux
    container export and checksums. GoReleaser publishing is disabled.
 3. Use a new, already pushed tag `vX.Y.Z` or `vX.Y.Z-rc.N` (N starts at 1).
@@ -26,14 +26,14 @@ The following command **publishes**. Replace the example tag in both places:
 
 ```sh
 gh workflow run release.yml --repo lykart/alertforge \
-  --ref v0.1.0-rc.1 -f confirm=v0.1.0-rc.1
+  --ref v0.1.0 -f confirm=v0.1.0
 ```
 
 Read-only jobs verify the tag and test the containers on native Linux amd64
 and arm64 runners. The amd64 job also packages the CLI archives. The publishing
 job verifies checksums, revision labels and unused tags, pushes both images
 with `-amd64` and `-arm64` suffixes and pulls each by digest. It publishes
-the verified index as `ghcr.io/lykart/alertforge:0.1.0-rc.1`, checking both
+the verified index as `ghcr.io/lykart/alertforge:0.1.0`, checking both
 platform descriptors. It packages a chart with the same version and appVersion, pins the index
 by digest with `IfNotPresent`, and checks the rendered manifest. The
 chart goes to `oci://ghcr.io/lykart/charts/alertforge` without the leading
@@ -46,7 +46,7 @@ The source chart bundled with CLI archives keeps its local defaults.
 Download all release assets into an empty directory and verify them:
 
 ```sh
-gh release download v0.1.0-rc.1 --repo lykart/alertforge
+gh release download v0.1.0 --repo lykart/alertforge
 sha256sum -c checksums.txt
 cat digests.txt
 ```
