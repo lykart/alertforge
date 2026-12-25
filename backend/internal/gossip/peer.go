@@ -75,6 +75,8 @@ func Start(ctx context.Context, c Config, state State) (*Peer, error) {
 	deltas, ok := state.(Deltas)
 	if ok {
 		d.delta = newExchange()
+		// packPage already handles compression. Avoid LZW on each fragment under the TCP deadline.
+		cfg.EnableCompression = false
 		cfg.PushPullInterval = 30 * time.Second
 		if err := configureTransport(cfg); err != nil {
 			return nil, fmt.Errorf("start gossip transport: %w", err)
