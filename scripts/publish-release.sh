@@ -30,12 +30,11 @@ require_unused() {
     }
 }
 
+images_script=$PWD/scripts/release-images.sh
 cp -R deploy/helm/alertforge "$work/chart"
 cd "$dist"
+cat image-checksums.txt >> checksums.txt
 sha256sum --strict -c checksums.txt
-docker load -i "alertforge_${version}_image_linux_amd64.tar.gz"
-image_id=$(docker image inspect -f '{{.Id}}' "alertforge:$version")
-docker tag "$image_id" "$image:$version"
 echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 export GH_REPO="$GITHUB_REPOSITORY"
 verify_tag
@@ -45,13 +44,12 @@ if grep -Fxq "$tag" <<< "$releases"; then
     exit 1
 fi
 require_unused "$image:$version"
+require_unused "$image:$version-amd64"
+require_unused "$image:$version-arm64"
 require_unused "$charts/alertforge:$version"
 
-docker push "$image:$version" | tee "$work/image.log"
-digest=$(awk '$2 == "digest:" {print $3}' "$work/image.log")
-[[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-docker pull "$image@$digest"
-[[ "$(docker image inspect -f '{{.Id}}' "$image@$digest")" == "$image_id" ]]
+bash "$images_script" "$image" "$version" "$GITHUB_SHA" "$work"
+digest=$(cat "$work/index.digest")
 
 sed -i -e "s|^  repository: alertforge$|  repository: $image|" \
        -e "s|^  tag: \"\"$|  tag: \"$version@$digest\"|" "$work/chart/values.yaml"
@@ -66,8 +64,11 @@ chart_digest=$(awk '$1 == "Digest:" {print $2}' "$work/chart.log")
 helm pull "oci://$charts/alertforge@$chart_digest" --destination "$work"
 cmp "$chart" "$work"/*.tgz
 
-printf "Commit: %s\n\nImage (linux/amd64): \`%s@%s\`\n\nHelm: \`oci://%s/alertforge@%s\`\n" \
-    "$GITHUB_SHA" "$image" "$digest" "$charts" "$chart_digest" | tee digests.txt >> "$GITHUB_STEP_SUMMARY"
+{
+    printf "Commit: %s\n\nImage index: \`%s@%s\`\n\n" "$GITHUB_SHA" "$image" "$digest"
+    cat "$work/platforms.txt"
+    printf "Helm: \`oci://%s/alertforge@%s\`\n" "$charts" "$chart_digest"
+} | tee digests.txt >> "$GITHUB_STEP_SUMMARY"
 sha256sum "$chart" digests.txt >> checksums.txt
 verify_tag
 flags=()

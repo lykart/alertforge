@@ -32,7 +32,7 @@ def check_links(package, names):
                 raise RuntimeError(f"Broken archive link in {name}: {url.path}")
 
 
-def build(repo, version):
+def build(repo, version, image_only=False):
     snapshot = version is None
     def run(*args):
         subprocess.run(args, cwd=repo, check=True)
@@ -40,6 +40,11 @@ def build(repo, version):
     run("git", "clone", "--quiet", "--no-tags", "--no-checkout", str(ROOT), ".")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     run("git", "checkout", "--quiet", "--detach", revision)
+    if image_only:
+        dist = repo / "dist"
+        dist.mkdir()
+        sums = dist / "image-checksums.txt"
+        return [sums, build_image(repo, version, revision, sums)]
     run("git", "remote", "set-url", "origin", "https://github.com/lykart/alertforge.git")
     if version:
         run("git", "tag", "v" + version)
@@ -102,19 +107,25 @@ def build(repo, version):
         print("Snapshot archives, checksums and native installation verified:", version)
         return artifacts
 
+    return [*artifacts, build_image(repo, version, revision, sums)]
+
+
+def build_image(repo, version, revision, sums):
     image = "alertforge:" + version
-    run("docker", "build", "--build-arg", "VERSION=" + version, "-t", image, ".")
+    subprocess.run(["docker", "build", "--provenance=false", "--build-arg", "VERSION=" + version,
+                    "--label", "org.opencontainers.image.revision=" + revision, "-t", image, "."],
+                   cwd=repo, check=True)
     arch, user = subprocess.check_output(
         ["docker", "image", "inspect", "--format", "{{.Architecture}} {{.Config.User}}", image],
         text=True,
     ).split()
     if user != "65532:65532":
         raise RuntimeError("Unexpected image user")
-    run("docker", "run", "--rm", "--read-only", image, "validate")
+    subprocess.run(["docker", "run", "--rm", "--read-only", image, "validate"], check=True)
     if subprocess.check_output(["docker", "run", "--rm", "--read-only", image, "version"],
                                text=True).strip() != f"alertforge {version}":
         raise RuntimeError("Unexpected image version")
-    saved = dist / f"alertforge_{version}_image_linux_{arch}.tar.gz"
+    saved = sums.parent / f"alertforge_{version}_image_linux_{arch}.tar.gz"
     with gzip.open(saved, "wb", compresslevel=6) as output:
         with subprocess.Popen(["docker", "save", image], stdout=subprocess.PIPE) as proc:
             shutil.copyfileobj(proc.stdout, output)
@@ -122,7 +133,7 @@ def build(repo, version):
                 raise RuntimeError("Cannot export image")
     with sums.open("a") as out:
         out.write(f"{hashlib.sha256(saved.read_bytes()).hexdigest()}  {saved.name}\n")
-    return [*artifacts, saved]
+    return saved
 
 
 if __name__ == "__main__":
@@ -130,7 +141,8 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as work:
             build(Path(work), None)
         sys.exit(0)
-    if len(sys.argv) != 2 or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-rc\.[1-9][0-9]*)?", sys.argv[1]):
+    image_only = sys.argv[2:] == ["--image-only"]
+    if (len(sys.argv) != 2 and not image_only) or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-rc\.[1-9][0-9]*)?", sys.argv[1]):
         sys.exit("Expected a release version, e.g. 0.1.0 or 0.1.0-rc.1")
     version = sys.argv[1]
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
@@ -139,7 +151,7 @@ if __name__ == "__main__":
     if destination.exists():
         sys.exit("Release directory already exists")
     with tempfile.TemporaryDirectory() as work:
-        files = build(Path(work), version)
+        files = build(Path(work), version, image_only)
         destination.mkdir(parents=True)
         for path in files:
             shutil.copyfile(path, destination / path.name)

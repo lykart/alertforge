@@ -18,7 +18,14 @@ concurrency:
 jobs:
   package:
     if: github.ref_type == 'tag' && github.repository == 'lykart/alertforge'
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
       - name: Require an explicitly confirmed release tag
@@ -36,20 +43,31 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           [[ "$(git rev-parse "$GITHUB_REF^{commit}")" == "$GITHUB_SHA" ]]
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.arch == 'amd64'
         with:
           go-version-file: backend/go.mod
           cache: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: matrix.arch == 'amd64'
         with:
           node-version: 24
           package-manager-cache: false
-      - run: go install github.com/go-task/task/v3/cmd/task@v3.55.0
-      - run: bash scripts/install-goreleaser.sh
-      - run: task test:helm
-      - run: task release:local VERSION="${GITHUB_REF_NAME#v}"
+      - name: Install packaging tools
+        if: matrix.arch == 'amd64'
+        run: |
+          go install github.com/go-task/task/v3/cmd/task@v3.55.0
+          bash scripts/install-goreleaser.sh
+      - name: Build CLI archives and native amd64 image
+        if: matrix.arch == 'amd64'
+        run: |
+          task test:helm
+          task release:local VERSION="${GITHUB_REF_NAME#v}"
+      - name: Build native arm64 image
+        if: matrix.arch == 'arm64'
+        run: python3 scripts/package.py "${GITHUB_REF_NAME#v}" --image-only
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: release-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
           path: dist/${{ github.ref_name }}/
           if-no-files-found: error
           compression-level: 0
@@ -69,7 +87,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: release-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: release-${{ github.run_id }}-${{ github.run_attempt }}-*
+          merge-multiple: true
           path: dist/${{ github.ref_name }}
       - name: Publish verified packages and release
         env:

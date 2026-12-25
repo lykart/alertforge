@@ -29,11 +29,12 @@ gh workflow run release.yml --repo lykart/alertforge \
   --ref v0.1.0-rc.1 -f confirm=v0.1.0-rc.1
 ```
 
-The read-only job verifies the tag, builds and tests the archives and
-container, then hands them to the publishing job. The latter checks for
-existing releases and registry tags, pushes the tested Linux/amd64 image
-to `ghcr.io/lykart/alertforge:0.1.0-rc.1` and verifies it by digest.
-It packages a chart with the same version and appVersion, pins the image
+Read-only jobs verify the tag and test the containers on native Linux amd64
+and arm64 runners. The amd64 job also packages the CLI archives. The publishing
+job verifies checksums, revision labels and unused tags, pushes both images
+with `-amd64` and `-arm64` suffixes and pulls each by digest. It publishes
+the verified index as `ghcr.io/lykart/alertforge:0.1.0-rc.1`, checking both
+platform descriptors. It packages a chart with the same version and appVersion, pins the index
 by digest with `IfNotPresent`, and checks the rendered manifest. The
 chart goes to `oci://ghcr.io/lykart/charts/alertforge` without the leading
 `v` in its version. The workflow pulls it by digest and compares its bytes
@@ -50,11 +51,11 @@ sha256sum -c checksums.txt
 cat digests.txt
 ```
 
-Compare the commit and both OCI manifest digests with the workflow summary.
+Compare the commit, index, platform and chart digests with the workflow summary.
 Use the full `@sha256:…` references with `docker pull` and `helm pull` from
 the intended consumer account. The chart archive checksum differs from its
 OCI manifest digest. CLI archives cover Linux amd64/arm64 and macOS arm64;
-the published container requires Linux amd64.
+the published container supports Linux amd64 and arm64.
 
 Registry writes and GitHub Releases are not atomic. After a failure inspect
 the run logs, GHCR tags and any draft before retrying. If a package was
