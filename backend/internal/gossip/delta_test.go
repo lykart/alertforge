@@ -189,9 +189,20 @@ func TestDeltaMaximumPage(t *testing.T) {
 	rand.Read(page)
 	a := &deltaState{pages: [][]byte{page}}
 	b := &deltaState{}
+	t.Cleanup(func() {
+		if t.Failed() {
+			a.lock.Lock()
+			t.Logf("source cursors: %v", a.reads)
+			a.lock.Unlock()
+			b.lock.Lock()
+			t.Logf("pages applied: %d", len(b.applied))
+			b.lock.Unlock()
+		}
+	})
 	first := start(t, config("first"), a)
 	start(t, config("second", first.Addresses()["first"]), b)
-	await(t, 30*time.Second, func() bool { return a.read(1) && b.has(page) })
+	// Allow for race instrumentation on shared runners processing incompressible data.
+	await(t, 2*time.Minute, func() bool { return a.read(1) && b.has(page) })
 }
 
 func TestPageCompression(t *testing.T) {
