@@ -350,7 +350,7 @@ func (e *engine) route(ctx context.Context, at time.Time, target string, sub Sub
 				continue
 			}
 			e.bindings[key] = g
-			if g.current[sub.ID] != sub {
+			if !r.sameMember(g.current[sub.ID], sub) {
 				g.changed = true
 			}
 			g.current[sub.ID] = sub

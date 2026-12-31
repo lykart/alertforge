@@ -50,6 +50,26 @@ func fixture(t *testing.T, document string, rec replay.Result, incidents ...stor
 	return a.Decisions
 }
 
+func TestAnnotationOnlyTrace(t *testing.T) {
+	first := change("a", 1, 0, alert.Firing)
+	first.Alert.Annotations = map[string]string{"summary": "10"}
+	updated := change("a", 2, 1, alert.Firing)
+	updated.Kind = "updated"
+	updated.Alert.Annotations = map[string]string{"summary": "11"}
+	rec := replay.Result{From: instant(0), To: instant(14), Changes: []history.Change{
+		first, updated, change("b", 3, 11, alert.Firing),
+	}}
+	var got []string
+	for _, d := range fixture(t, annotationRoute, rec) {
+		if d.Action != "selected" {
+			got = append(got, fmt.Sprintf("%d %s %d", d.At.Second(), d.Action, len(d.Subjects)))
+		}
+	}
+	if !slices.Equal(got, []string{"0 open 1", "10 repeat 1", "12 update 2"}) {
+		t.Fatalf("delivery: %v", got)
+	}
+}
+
 func TestIncidentRecoveryDelivery(t *testing.T) {
 	const doc = routingHeader + `- {name: outages, target: incident, receiver: team, match: 'true', group_wait: 0s, group_interval: 1s, repeat_interval: 10s}
 `

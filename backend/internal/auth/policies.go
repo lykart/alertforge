@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/lykart/alertforge/internal/config"
 )
@@ -82,6 +83,31 @@ type Policies struct {
 }
 
 func (p *Policy) Restricted() bool { return len(p.roles) > 0 }
+
+func (p Policies) ReaderMethods() []string {
+	methods := []string{}
+	if p.OIDC != nil {
+		return methods
+	}
+	for _, policy := range []*Policy{p.API, p.Silences, p.Audit} {
+		if policy == nil {
+			continue
+		}
+		var method string
+		switch policy.kind {
+		case "basic":
+			method = "Basic"
+		case "bearer":
+			method = "Bearer"
+		default:
+			continue
+		}
+		if !slices.Contains(methods, method) {
+			methods = append(methods, method)
+		}
+	}
+	return methods
+}
 
 type anonymous string
 

@@ -2261,6 +2261,8 @@ export interface operations {
                         oidc: boolean;
                         authenticated: boolean;
                         audit: boolean;
+                        /** @description Explicit credentials for console requests, in preferred order. Empty for OIDC or anonymous-only access. */
+                        readerMethods?: ("Basic" | "Bearer")[];
                     };
                 };
             };

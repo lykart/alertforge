@@ -29,7 +29,10 @@ func (a Adapters) publicHandler(store reader, policies auth.Policies, version st
 			_, status := policies.Audit.Authorize(r)
 			audit = status == 0
 		}
-		_ = json.NewEncoder(w).Encode(map[string]bool{"oidc": policies.OIDC != nil, "authenticated": active, "audit": audit})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"oidc": policies.OIDC != nil, "authenticated": active, "audit": audit,
+			"readerMethods": policies.ReaderMethods(),
+		})
 	})
 	if policies.OIDC != nil {
 		policies.OIDC.Register(mux)

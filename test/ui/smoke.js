@@ -61,6 +61,7 @@ auth:
   const credentials = {username: "reader", password: "synthetic"};
   const basic = `Basic ${Buffer.from(`${credentials.username}:${credentials.password}`).toString("base64")}`;
   const seen = [];
+  let readerMethods = ["Bearer"];
   proxy = httpServer((req, res) => {
     const isBasic = req.headers.authorization === basic;
     const isBearer = req.headers.authorization === "Bearer synthetic-token";
@@ -69,6 +70,10 @@ auth:
     }
     if (!isBasic && !isBearer) {
       res.writeHead(401, {"WWW-Authenticate": 'Basic realm="console"'}).end();
+      return;
+    }
+    if (req.url === `${prefix}/auth/session`) {
+      res.writeHead(200, {"Content-Type": "application/json"}).end(JSON.stringify({readerMethods}));
       return;
     }
     const upstream = request(`http://${address}${req.url}`, {method: req.method}, response => {
@@ -92,9 +97,22 @@ auth:
   const reader = proxied.getByRole("button", {name: "Reader access"});
   await reader.click();
   await proxied.getByLabel("Bearer token").fill("synthetic-token");
+  assert.equal(await proxied.getByRole("button", {name: "Basic", exact: true}).count(), 0);
   await checkAccess(() => proxied.getByText("Apply credentials").click(), [false, true, false]);
   await reader.click();
   await checkAccess(() => proxied.getByText("Clear credentials").click(), [true, false, true]);
+  readerMethods = ["Basic"];
+  await proxied.reload();
+  await reader.click();
+  await proxied.getByLabel("Username").fill(credentials.username);
+  await proxied.getByLabel("Password").fill(credentials.password);
+  assert.equal(await proxied.getByRole("button", {name: "Bearer", exact: true}).count(), 0);
+  await checkAccess(() => proxied.getByText("Apply credentials").click(), [true, false, false]);
+  readerMethods = ["Basic", "Bearer"];
+  await proxied.reload();
+  await reader.click();
+  await proxied.getByRole("button", {name: "Bearer", exact: true}).click();
+  await proxied.getByLabel("Bearer token").waitFor();
   await proxied.close();
   const page = await browser.newPage({locale: "en-US", timezoneId: "America/New_York"});
   page.setDefaultTimeout(8000);
@@ -110,6 +128,7 @@ auth:
   await page.emulateMedia({colorScheme: "light"});
   await page.goto(`${base}/ui/overview`);
   await page.locator("html:not(.dark) nav").waitFor();
+  assert.equal(await page.getByRole("button", {name: "Reader access"}).count(), 0);
   await page.emulateMedia({colorScheme: "dark"});
   await page.locator("html.dark").waitFor();
   await page.goto(`${base}/ui/overview?theme=dark`);

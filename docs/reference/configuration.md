@@ -126,6 +126,11 @@ removal. By default, same-origin API requests reuse browser-managed HTTP
 Basic credentials (including reverse proxy logins) and session cookies.
 Explicit **Reader access** credentials replace browser credentials for API
 requests. Clearing them restores the browser login, not a proxy logout.
+The console offers only Basic and Bearer methods enabled for `auth.api`,
+`auth.silences` or `auth.audit`, including inherited API settings. With one
+method it opens that form directly. With none it hides the control. OIDC
+uses the browser session instead. Proxy-only credentials are managed by
+the browser or proxy.
 
 ## Configuration
 

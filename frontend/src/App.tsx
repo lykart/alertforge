@@ -256,7 +256,7 @@ function Workspace({ onLanguage }: { onLanguage: (language: Language) => void })
           <LanguagePicker onChange={onLanguage} />
           <ThemePicker />
           {access.oidc ? <Button variant="ghost" onClick={logout} className="px-1 text-xs">{t('Sign out', 'Выйти')}</Button>
-            : import.meta.env.MODE !== 'demo' && <ReaderAccess onChange={changeAccess} />}
+            : access.readerMethods.length > 0 && <ReaderAccess methods={access.readerMethods} onChange={changeAccess} />}
         </div>
       </header>
       <Navigation groups={groups} />

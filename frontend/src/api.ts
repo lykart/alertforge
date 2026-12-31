@@ -11,7 +11,8 @@ export type History = Schemas['History']
 
 let authorization = ''
 let session = new AbortController()
-export const access = { oidc: false, authenticated: false, audit: false }
+export type ReaderMethod = 'Basic' | 'Bearer'
+export const access = { oidc: false, authenticated: false, audit: false, readerMethods: [] as ReaderMethod[] }
 
 export async function loadAccess() {
   if (import.meta.env.MODE === 'demo') return
@@ -21,6 +22,9 @@ export async function loadAccess() {
   access.oidc = settings.oidc === true
   access.authenticated = settings.authenticated === true
   access.audit = settings.audit === true
+  if (Array.isArray(settings.readerMethods)) {
+    access.readerMethods = settings.readerMethods.filter((m: unknown) => m === 'Basic' || m === 'Bearer')
+  }
 }
 
 export function setAuthorization(value: string) {
@@ -60,6 +64,7 @@ export function unwrap<T>(result: { data?: T; response: Response }): T {
       throw new APIError('Invalid request (400). Check the filters and date range.', 'Некорректный запрос (400). Проверьте фильтры и диапазон дат.')
     case 401:
       if (access.oidc) throw new APIError('Session expired. Reload to sign in.', 'Сессия истекла. Обновите страницу для входа.')
+      if (!access.readerMethods.length) throw new APIError('Unauthorized (401). Check your browser login or reload.', 'Требуется авторизация (401). Проверьте вход в браузере или обновите страницу.')
       throw new APIError('Unauthorized (401). Open Reader access to add or update your credentials.', 'Требуется авторизация (401). Проверьте учётные данные в разделе «Доступ к API».')
     case 403:
       throw new APIError('Access denied (403). Check your assigned roles.', 'Доступ запрещён (403). Проверьте назначенные роли.')

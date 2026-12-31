@@ -4,20 +4,19 @@ import { useState, type FormEvent } from 'react'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
 import { useT } from '../i18n'
-
-type Method = 'Bearer' | 'Basic'
+import type { ReaderMethod } from '../api'
 
 function basic(username: string, password: string) {
   const bytes = new TextEncoder().encode(`${username}:${password}`)
   return btoa(String.fromCharCode(...bytes))
 }
 
-export function ReaderAccess({ onChange }: { onChange: (authorization: string) => void }) {
+export function ReaderAccess({ methods, onChange }: { methods: ReaderMethod[]; onChange: (authorization: string) => void }) {
   const t = useT()
   const title = t('Reader access', 'Доступ к API')
   const [open, setOpen] = useState(false)
-  const [active, setActive] = useState<Method>()
-  const [method, setMethod] = useState<Method>('Bearer')
+  const [active, setActive] = useState<ReaderMethod>()
+  const [method, setMethod] = useState(methods[0])
 
   function apply(value: string) {
     onChange(value)
@@ -35,7 +34,7 @@ export function ReaderAccess({ onChange }: { onChange: (authorization: string) =
 
   return (
     <Dialog.Root open={open} onOpenChange={next => {
-      if (next) setMethod(active ?? 'Bearer')
+      if (next) setMethod(active ?? methods[0])
       setOpen(next)
     }}>
       <Dialog.Trigger asChild>
@@ -56,12 +55,12 @@ export function ReaderAccess({ onChange }: { onChange: (authorization: string) =
             {active ? t(`${active} credentials are set.`, `Заданы учётные данные ${active}.`) : t('No credentials set.', 'Учётные данные не заданы.')} {t('Credentials stay in memory in this tab until you clear them or reload.', 'Данные хранятся в памяти этой вкладки до их удаления или перезагрузки страницы.')}
           </Dialog.Description>
           <form onSubmit={submit} autoComplete="off" className="mt-5 grid gap-4 text-sm font-medium">
-            <div className="grid grid-cols-2 rounded-lg bg-muted p-1">
-              {(['Bearer', 'Basic'] as const).map(item => (
+            {methods.length > 1 && <div className="grid grid-cols-2 rounded-lg bg-muted p-1">
+              {methods.map(item => (
                 <Button key={item} variant="ghost" aria-pressed={method === item} onClick={() => setMethod(item)}
                   className="aria-pressed:bg-card aria-pressed:shadow-sm">{item}</Button>
               ))}
-            </div>
+            </div>}
             {method === 'Basic' && (
               <label className="grid gap-2">{t('Username', 'Имя пользователя')}
                 <Input name="username" required pattern="[^:]+" title={t('Username cannot contain a colon', 'Имя не должно содержать двоеточие')} maxLength={1024} />

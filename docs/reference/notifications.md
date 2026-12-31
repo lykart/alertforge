@@ -171,6 +171,11 @@ tick coalesces missed repeats. Changing the effective policy or mode starts
 new timers and marks outstanding work obsolete. Removing the section also
 invalidates outstanding jobs. Use one writer configuration per State database.
 
+An annotation change alone does not change alert group membership or reset
+the repeat timer. Newly planned notifications use the latest stored values.
+Already queued jobs keep their original payloads. If a changed annotation
+affects a route match, the resulting membership change still counts.
+
 ## Inspect a job
 
 Open **Notifications**, select a status, then expand a row for the job ID,
