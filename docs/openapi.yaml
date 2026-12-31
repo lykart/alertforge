@@ -330,6 +330,10 @@ paths:
                   oidc: {type: boolean}
                   authenticated: {type: boolean}
                   audit: {type: boolean}
+                  readerMethods:
+                    type: array
+                    items: {type: string, enum: [Basic, Bearer]}
+                    description: Explicit credentials for console requests, in preferred order. Empty for OIDC or anonymous-only access.
   /auth/login:
     get:
       operationId: beginLogin

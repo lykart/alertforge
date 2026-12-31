@@ -231,6 +231,26 @@ func TestAccessPolicies(t *testing.T) {
 	}
 	cfg.Auth.Metrics = &config.Policy{Type: "bearer", Sources: []config.Source{{ID: "scraper", TokenFile: token}}}
 	cfg.Auth.Ingest = &config.Policy{Type: "none", SourceID: "cluster"}
+	checkMethods := func(want string) {
+		t.Helper()
+		policies, err := auth.LoadPolicies(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		publicHandler(store, policies, "test").ServeHTTP(w, httptest.NewRequest("GET", "/auth/session", nil))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"readerMethods":`+want) {
+			t.Fatalf("unexpected session: %s", w.Body.String())
+		}
+	}
+	checkMethods(`["Basic"]`)
+	cfg.Auth.API = &config.Policy{Type: "none"}
+	checkMethods(`[]`)
+	cfg.Auth.Silences, cfg.Auth.Audit = cfg.Auth.Metrics, cfg.Auth.Metrics
+	checkMethods(`["Bearer"]`)
+	cfg.Auth.API = nil
+	checkMethods(`["Basic","Bearer"]`)
+	cfg.Auth.Silences, cfg.Auth.Audit = nil, nil
 	h = build()
 	check("/metrics", "basic", 401)
 	check("/metrics", "bearer", 200)
