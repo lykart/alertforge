@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.1.1
+
+- Fix extra group notifications when only alert annotations change. For
+  example, a new value in `summary` no longer triggers an `update` after
+  `group_interval`. The next scheduled repeat uses the latest value.
+  Active alerts and history still record the change. Routing traces follow
+  the same rule, and a real change in group membership still triggers an update.
+- Show only the credentials the web console can use for reads, silences
+  and audit. A single method opens its form directly. Anonymous-only
+  configurations hide **Reader access**. OIDC keeps its sign-in flow.
+
+No database migration or configuration changes are required from v0.1.0.
+
 ## v0.1.0
 
 First public release of AlertForge. Start the extracted binary with
