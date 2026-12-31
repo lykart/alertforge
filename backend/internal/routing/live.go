@@ -334,7 +334,7 @@ func (p Planner) plan(ctx context.Context, previous string, at time.Time, alerts
 			}
 		}
 		for key, sub := range state.Current {
-			if g != nil && g.current[key] == sub {
+			if g != nil && r.sameMember(g.current[key], sub) {
 				continue
 			}
 			if p.Mode != "live" {
@@ -378,7 +378,7 @@ func (p Planner) plan(ctx context.Context, previous string, at time.Time, alerts
 		}
 		g.sent, g.opened, g.last, g.due, g.escalated = state.Sent, state.Opened, state.Last, state.Due, state.Escalated
 		g.refresh = removed || state.Refresh
-		g.changed = g.refresh || !maps.Equal(g.current, g.sent)
+		g.changed = g.refresh || !maps.EqualFunc(g.current, g.sent, r.sameMember)
 		e.plan(g, at)
 	}
 	// A delayed tick coalesces missed repeats rather than replaying a backlog.
@@ -523,7 +523,7 @@ func (p Planner) plan(ctx context.Context, previous string, at time.Time, alerts
 		slices.Sort(batch.Invalidate)
 		for id, state := range old.Groups {
 			g := e.groups[id]
-			if len(state.Sent) == 0 || g != nil && maps.Equal(state.Sent, g.sent) {
+			if len(state.Sent) == 0 || g != nil && maps.EqualFunc(state.Sent, g.sent, g.route.sameMember) {
 				continue
 			}
 			if batch.Retain == nil {

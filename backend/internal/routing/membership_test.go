@@ -19,6 +19,82 @@ func (splitTargets) Targets() map[string][]string {
 }
 func (splitTargets) SendResolved(_, id string) bool { return id == "both" }
 
+const annotationRoute = routingHeader + `- {name: load, target: alert, receiver: sink, match: 'true', group_by: [alertname], group_wait: 0s, group_interval: 2s, repeat_interval: 10s}
+`
+
+func TestAnnotationOnlyRenewal(t *testing.T) {
+	for _, mode := range []string{"live", "shadow"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			p, err := Parse([]byte(annotationRoute))
+			must(err)
+			s, err := storage.Open(ctx, storage.Config{SQLitePath: filepath.Join(t.TempDir(), "state.db")})
+			must(err)
+			defer func() { must(s.Close()) }()
+			must(s.ConfigureNotifications(ctx, Planner{Policy: p, Mode: mode, Receivers: splitTargets{}}.WithCache(), instant(0)))
+			apply := func(at int, summary string) {
+				must(s.Apply(ctx, []storage.Input{{
+					SourceID: "west", Labels: map[string]string{"alertname": "Lag"},
+					Observation: alert.Observation{Status: alert.Firing, StartsAt: instant(0), ObservedAt: instant(at),
+						ValidUntil: instant(60 + at), Annotations: map[string]string{"summary": summary}},
+				}}))
+			}
+			apply(0, "10")
+			apply(1, "11")
+			must(s.AdvanceNotifications(ctx, instant(2)))
+			apply(5, "12")
+			perAction := 1
+			if mode == "live" {
+				perAction = len(splitTargets{}.Targets()["sink"])
+				for range perAction {
+					j, ok, err := s.Claim(ctx, instant(5), time.Minute)
+					must(err)
+					if !ok || j.Action != "open" {
+						t.Fatalf("opening replaced: %s", j.Action)
+					}
+					must(s.Finish(ctx, j, instant(5), "delivered"))
+				}
+			}
+			must(s.AdvanceNotifications(ctx, instant(10)))
+			jobs, err := s.Notifications(ctx, "", 0, 10)
+			must(err)
+			if len(jobs) != 2*perAction {
+				t.Fatalf("got %d jobs, want %d", len(jobs), 2*perAction)
+			}
+			for i, j := range jobs {
+				if i >= perAction {
+					if j.Action != "open" || j.Status == "obsolete" {
+						t.Fatalf("opening replaced: %s %s", j.Action, j.Status)
+					}
+					continue
+				}
+				if j.Action != "repeat" || !j.CreatedAt.Equal(instant(10)) || j.Subjects[0].Sequence != 3 {
+					t.Fatalf("unexpected repeat: %+v", j)
+				}
+				if mode == "live" {
+					claimed, ok, err := s.Claim(ctx, instant(10), time.Minute)
+					must(err)
+					if !ok || claimed.Action != "repeat" {
+						t.Fatal("expected a repeat")
+					}
+					var data struct{ Alerts []deliveryPayload }
+					must(json.Unmarshal(claimed.Payload, &data))
+					if len(data.Alerts) != 1 || data.Alerts[0].Annotations["summary"] != "12" {
+						t.Fatalf("stale repeat: %s", claimed.Payload)
+					}
+					must(s.Finish(ctx, claimed, instant(10), "delivered"))
+				}
+			}
+		})
+	}
+}
+
 func TestPartialResolutionAcrossClaims(t *testing.T) {
 	ctx := t.Context()
 	must := func(err error) {

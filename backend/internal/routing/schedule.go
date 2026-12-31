@@ -36,6 +36,15 @@ type Subject struct {
 	Sequence int64  `json:"sequence"`
 }
 
+// Alert revisions are delivery evidence, not membership changes. Incident
+// sequences also track changes to members and severity within one incident.
+func (r *Route) sameMember(a, b Subject) bool {
+	if r.Target == "alert" {
+		a.Sequence = b.Sequence
+	}
+	return a == b
+}
+
 type Decision struct {
 	At       time.Time `json:"at"`
 	Action   string    `json:"action"`
@@ -229,7 +238,7 @@ func (s *schedule) fire(g *group) error {
 		}
 		return nil
 	}
-	if g.changed && !g.refresh && maps.Equal(g.sent, g.current) {
+	if g.changed && !g.refresh && maps.EqualFunc(g.sent, g.current, g.route.sameMember) {
 		g.changed = false
 	}
 	t := g.nextEscalation()
